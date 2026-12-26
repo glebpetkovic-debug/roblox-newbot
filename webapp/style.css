@@ -305,6 +305,82 @@ main { position: relative; z-index: 1; padding: 6px 16px 0; }
 .badge-icon { width: 32px; height: 32px; border-radius: 8px; object-fit: cover; }
 .badge-name { font-size: 13px; font-weight: 600; }
 
+/* tabs */
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px 10px;
+  position: relative;
+  z-index: 2;
+}
+
+.tab {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.tab.active {
+  color: var(--text);
+  border-color: var(--accent-2);
+  background: rgba(47, 124, 255, .18);
+}
+
+/* join chip in the list */
+
+.card-side { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+.join-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), #ff7a3d);
+  box-shadow: 0 8px 18px rgba(255, 61, 100, .3);
+}
+
+/* stats */
+
+.game-row { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+.game-row:last-child { border-bottom: 0; }
+.game-row-head { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.game-row-head span { color: var(--muted); font-weight: 600; }
+
+.bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .06);
+  overflow: hidden;
+}
+.bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-2), var(--game));
+}
+
+.mini-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  object-fit: cover;
+  margin-right: 8px;
+  vertical-align: middle;
+  background: var(--panel-2);
+}
+
 .back {
   width: 34px;
   height: 34px;

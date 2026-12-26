@@ -11,6 +11,7 @@ if (tg) {
 
 const params = new URLSearchParams(location.search);
 const startId = params.get("roblox_id");
+const initData = (tg && tg.initData) || params.get("initData") || "";
 let userId = params.get("user_id") || (tg && tg.initDataUnsafe && tg.initDataUnsafe.user
   ? String(tg.initDataUnsafe.user.id)
   : "");
@@ -18,18 +19,21 @@ let currentId = null;
 let allFriends = [];
 let filterMode = "all";
 let searchText = "";
+let currentView = "friends";
 
 const el = (id) => document.getElementById(id);
 const friendsView = el("friends");
 const detailView = el("detail");
+const statsView = el("stats");
 const friendList = el("friends-list");
 const backBtn = el("back");
 const subtitle = el("subtitle");
 
+// Numbers use commas: 1,234.
 const fmt = (value) =>
   value === null || value === undefined
     ? "—"
-    : Number(value).toLocaleString("ru-RU");
+    : Number(value).toLocaleString("en-US");
 
 function showError(text) {
   el("error-text").textContent = text;
@@ -40,12 +44,32 @@ function clearError() {
   el("error").classList.add("hidden");
 }
 
+// Chat id and initData travel with every API call.
+function apiUrl(path, extra) {
+  const query = new URLSearchParams(extra || {});
+  if (userId) query.set("user_id", userId);
+  if (initData) query.set("initData", initData);
+  const text = query.toString();
+  return text ? path + "?" + text : path;
+}
+
+function apiHeaders() {
+  const headers = { Accept: "application/json" };
+  if (initData) headers["X-Telegram-Init-Data"] = initData;
+  return headers;
+}
+
 // Read JSON and give a clear message when the server is down
 // or sends HTML instead of JSON.
-async function fetchJson(url) {
+async function fetchJson(url, options) {
+  const settings = options || {};
   let res;
   try {
-    res = await fetch(url, { headers: { Accept: "application/json" } });
+    res = await fetch(url, {
+      method: settings.method || "GET",
+      headers: Object.assign(apiHeaders(), settings.body ? { "Content-Type": "application/json" } : {}),
+      body: settings.body ? JSON.stringify(settings.body) : undefined,
+    });
   } catch (err) {
     throw new Error("сервер Mini App недоступен. Проверьте, что бот запущен.");
   }
@@ -63,9 +87,16 @@ async function fetchJson(url) {
 }
 
 el("retry").addEventListener("click", () => {
-  if (detailView.classList.contains("hidden")) loadFriends();
-  else if (currentId) loadFriend(currentId);
+  if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
+  else if (currentView === "stats") loadStats();
+  else loadFriends();
 });
+
+function setActiveTab(name) {
+  document.querySelectorAll(".tab").forEach((node) => {
+    node.classList.toggle("active", node.dataset.view === name);
+  });
+}
 
 function openDetail(id) {
   history.replaceState(null, "", "?user_id=" + encodeURIComponent(userId) + "&roblox_id=" + id);
@@ -76,14 +107,43 @@ function closeDetail() {
   history.replaceState(null, "", "?user_id=" + encodeURIComponent(userId));
   detailView.classList.add("hidden");
   friendsView.classList.remove("hidden");
+  statsView.classList.add("hidden");
+  currentView = "friends";
   backBtn.classList.add("hidden");
+  setActiveTab("friends");
   subtitle.textContent = "Друзья и их статусы";
 }
 
 backBtn.addEventListener("click", closeDetail);
+
+el("tabs").addEventListener("click", (event) => {
+  const button = event.target.closest(".tab");
+  if (!button) return;
+  const view = button.dataset.view || "friends";
+  switchView(view);
+});
+
+function switchView(view) {
+  clearError();
+  currentView = view;
+  backBtn.classList.add("hidden");
+  detailView.classList.add("hidden");
+  friendsView.classList.toggle("hidden", view !== "friends");
+  statsView.classList.toggle("hidden", view !== "stats");
+  setActiveTab(view);
+  if (view === "stats") {
+    subtitle.textContent = "Activity overview";
+    loadStats();
+  } else {
+    subtitle.textContent = "Друзья и их статусы";
+  }
+}
+
 el("reload").addEventListener("click", () => {
   if (detailView.classList.contains("hidden")) loadFriends();
 });
+
+el("stats-reload").addEventListener("click", () => loadStats());
 
 el("search").addEventListener("input", (event) => {
   searchText = event.target.value.trim().toLowerCase();
@@ -146,12 +206,14 @@ function renderList() {
     const card = document.createElement("article");
     card.className = "card";
     card.innerHTML =
-      '<img class="avatar" alt="" src="' + (friend.avatar || "") + '" />' +
+      '<img class="avatar" alt="" src="' + escapeHtml(friend.avatar || "") + '" />' +
       '<div class="card-info">' +
         '<div class="card-name"></div>' +
         '<div class="card-game"></div>' +
       "</div>" +
-      '<span class="badge"><span class="dot ' + dotClass(friend.status) + '"></span></span>';
+      '<div class="card-side">' +
+        '<span class="badge"><span class="dot ' + dotClass(friend.status) + '"></span></span>' +
+      "</div>";
 
     card.querySelector(".card-name").textContent = friend.display_name || friend.username;
     const gameText = gameLine(friend);
@@ -161,6 +223,16 @@ function renderList() {
     card.querySelector(".badge").appendChild(
       document.createTextNode(friend.status_label)
     );
+
+    if (friend.status === "in_game" && friend.join_url) {
+      const join = document.createElement("a");
+      join.className = "join-chip";
+      join.href = friend.join_url;
+      join.textContent = "Join";
+      join.addEventListener("click", (event) => event.stopPropagation());
+      card.querySelector(".card-side").appendChild(join);
+    }
+
     card.addEventListener("click", () => openDetail(friend.roblox_id));
     friendList.appendChild(card);
   });
@@ -177,7 +249,7 @@ async function loadFriends() {
   }
 
   try {
-    const data = await fetchJson("/api/friends?user_id=" + encodeURIComponent(userId));
+    const data = await fetchJson(apiUrl("/api/friends"));
     allFriends = data.friends || [];
     renderList();
   } catch (err) {
@@ -224,12 +296,18 @@ function renderFriend(friend) {
     : "";
 
   const actions = [];
-  actions.push(
-    '<a class="btn primary" href="' + escapeHtml(friend.profile_url) + '" target="_blank" rel="noopener">Открыть профиль в Roblox</a>'
-  );
-  if (friend.game_url) {
+  if (friend.status === "in_game" && friend.join_url) {
     actions.push(
-      '<a class="btn ghost" href="' + escapeHtml(friend.game_url) + '" target="_blank" rel="noopener">Перейти в игру</a>'
+      '<a class="btn primary" href="' + escapeHtml(friend.join_url) + '">🎮 Войти в игру друга</a>'
+    );
+  } else {
+    actions.push(
+      '<a class="btn primary" href="' + escapeHtml(friend.profile_url) + '" target="_blank" rel="noopener">Открыть профиль в Roblox</a>'
+    );
+  }
+  if (friend.status === "in_game" && friend.game_url) {
+    actions.push(
+      '<a class="btn ghost" href="' + escapeHtml(friend.game_url) + '" target="_blank" rel="noopener">Страница игры</a>'
     );
   }
 
@@ -243,6 +321,12 @@ function renderFriend(friend) {
       '<div><div class="badge-name">' + escapeHtml(badge.name || "") + "</div>" +
       (badge.awarded ? '<div class="muted small">' + escapeHtml(badge.awarded) + "</div>" : "") +
       "</div></div>"
+  ).join("");
+
+  const sessions = (friend.sessions || []).map((item) =>
+    '<li><time>' + escapeHtml(item.start) + "–" + escapeHtml(item.end) + "</time>" +
+    '<span class="what">' + escapeHtml(item.game || "Game") + " · " +
+    escapeHtml(item.duration) + (item.ongoing ? " · now" : "") + "</span></li>"
   ).join("");
 
   const history = (friend.history || []).map((event) => {
@@ -283,12 +367,20 @@ function renderFriend(friend) {
       "<h3>Профиль</h3>" +
       '<div class="row"><span>Аккаунт создан</span><b>' + escapeHtml(friend.created || "—") + "</b></div>" +
       '<div class="row"><span>Бан</span><b>' + (friend.is_banned ? "да" : "нет") + "</b></div>" +
-      '<div class="row"><span>В игре за 24 ч</span><b>' + escapeHtml(friend.play_text_24h || "0 мин") + "</b></div>" +
+      '<div class="row"><span>В игре за 24 ч</span><b>' +
+        escapeHtml(friend.play_text_24h_en || friend.play_text_24h || "0m") + "</b></div>" +
       gameBlock +
       (description
         ? '<div class="desc">' + escapeHtml(description) + "</div>"
         : "") +
     "</section>" +
+
+    (sessions
+      ? '<section class="panel">' +
+          "<h3>Game sessions today</h3>" +
+          '<ul class="timeline">' + sessions + "</ul>" +
+        "</section>"
+      : "") +
 
     '<section class="panel">' +
       "<h3>Сейчас на аватаре</h3>" +
@@ -335,6 +427,7 @@ function renderFriend(friend) {
 async function loadFriend(id) {
   clearError();
   friendsView.classList.add("hidden");
+  statsView.classList.add("hidden");
   detailView.classList.remove("hidden");
   backBtn.classList.remove("hidden");
   subtitle.textContent = "Карточка игрока";
@@ -342,11 +435,83 @@ async function loadFriend(id) {
 
   try {
     currentId = id;
-    const data = await fetchJson("/api/friend/" + encodeURIComponent(id));
+    const data = await fetchJson(apiUrl("/api/friend/" + encodeURIComponent(id)));
     renderFriend(data);
   } catch (err) {
     el("detail-body").innerHTML = "";
     showError("Не удалось загрузить профиль: " + err.message);
+  }
+}
+
+function renderStats(data) {
+  const top = (data.top_games || []).map((row) => {
+    const share = data.total_seconds
+      ? Math.max(4, Math.round((row.seconds / data.total_seconds) * 100))
+      : 0;
+    return (
+      '<div class="game-row">' +
+        '<div class="game-row-head">' +
+          "<b>" + escapeHtml(row.game || "Unknown game") + "</b>" +
+          "<span>" + escapeHtml(row.duration) + "</span>" +
+        "</div>" +
+        '<div class="bar"><span style="width:' + share + '%"></span></div>' +
+        '<div class="muted small">' + fmt(row.sessions) + " sessions</div>" +
+      "</div>"
+    );
+  }).join("");
+
+  const timeline = (data.timeline || []).map((item) =>
+    '<li><time>' + escapeHtml(item.start) + "</time>" +
+    '<span class="what"><b>' + escapeHtml(item.username || "Friend") + "</b> · " +
+    escapeHtml(item.game || "Game") + " · " + escapeHtml(item.duration) +
+    (item.ongoing ? " · now" : "") + "</span></li>"
+  ).join("");
+
+  const active = (data.active_friends || []).map((row) =>
+    '<div class="row"><span>' +
+      (row.avatar ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />' : "") +
+      escapeHtml(row.username || "") + "</span><b>" + escapeHtml(row.duration) + "</b></div>"
+  ).join("");
+
+  el("stats-body").innerHTML =
+    '<div class="stats">' +
+      '<div class="stat"><b>' + escapeHtml(data.total_text || "0m") + "</b><span>play time</span></div>" +
+      '<div class="stat"><b>' + fmt(data.friends_active) + "</b><span>active friends</span></div>" +
+      '<div class="stat"><b>' + fmt(data.sessions_count) + "</b><span>sessions</span></div>" +
+    "</div>" +
+
+    '<section class="panel">' +
+      "<h3>Top games</h3>" +
+      (top || '<p class="muted small">No games tracked yet today.</p>') +
+    "</section>" +
+
+    '<section class="panel">' +
+      "<h3>Most active friends</h3>" +
+      (active || '<p class="muted small">Nobody played today yet.</p>') +
+    "</section>" +
+
+    '<section class="panel">' +
+      "<h3>Timeline</h3>" +
+      (timeline
+        ? '<ul class="timeline">' + timeline + "</ul>"
+        : '<p class="muted small">No sessions in the last 24 hours.</p>') +
+    "</section>";
+}
+
+async function loadStats() {
+  clearError();
+  el("stats-body").innerHTML = '<p class="muted small">Loading activity...</p>';
+  if (!userId) {
+    el("stats-body").innerHTML = "";
+    showError("Не указан user_id. Откройте Mini App из бота.");
+    return;
+  }
+  try {
+    const data = await fetchJson(apiUrl("/api/stats"));
+    renderStats(data);
+  } catch (err) {
+    el("stats-body").innerHTML = "";
+    showError("Не удалось загрузить статистику: " + err.message);
   }
 }
 

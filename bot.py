@@ -6,9 +6,11 @@
   Мои друзья        - список игроков и карточки
   Проверить сейчас  - проверить всех сразу
   Интервал          - изменить период проверки
+  Уведомления       - избранные игры и тихие часы
 
 Бот пишет только при смене статуса. У каждой карточки есть кнопки:
 профиль и аватар, обновить, история за 24 часа, удалить и Mini App.
+Когда друг в игре, у уведомления есть кнопка входа в его сервер.
 """
 
 import html
@@ -61,8 +63,16 @@ MENU_ADD = "➕ Добавить друга"
 MENU_LIST = "👥 Мои друзья"
 MENU_CHECK = "🔄 Проверить сейчас"
 MENU_INTERVAL = "⏱ Интервал"
+MENU_NOTIFY = "🔔 Уведомления"
 MENU_MINI = "📱 Открыть Mini App"
-MENU_LABELS = (MENU_ADD, MENU_LIST, MENU_CHECK, MENU_INTERVAL, MENU_MINI)
+MENU_LABELS = (
+    MENU_ADD,
+    MENU_LIST,
+    MENU_CHECK,
+    MENU_INTERVAL,
+    MENU_NOTIFY,
+    MENU_MINI,
+)
 
 STATUS_LABELS = {
     "online": "в сети (на сайте)",
@@ -117,6 +127,7 @@ def row_to_snapshot(row):
         "status": row.get("last_status") or "unknown",
         "game": row.get("last_game"),
         "place_id": row.get("last_place_id"),
+        "game_instance_id": row.get("last_game_instance_id"),
         "playing": None,
     }
 
@@ -316,12 +327,13 @@ def main_menu():
     keyboard = ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.row(KeyboardButton(MENU_ADD), KeyboardButton(MENU_LIST))
     keyboard.row(KeyboardButton(MENU_CHECK), KeyboardButton(MENU_INTERVAL))
-    keyboard.row(KeyboardButton(MENU_MINI))
+    keyboard.row(KeyboardButton(MENU_NOTIFY), KeyboardButton(MENU_MINI))
     return keyboard
 
 
-def friend_keyboard(roblox_id, chat_id=None):
+def friend_keyboard(roblox_id, chat_id=None, snapshot=None):
     """Inline-кнопки под карточкой друга."""
+    snapshot = snapshot or {}
     keyboard = InlineKeyboardMarkup(row_width=2)
     keyboard.add(
         InlineKeyboardButton(
@@ -337,6 +349,16 @@ def friend_keyboard(roblox_id, chat_id=None):
         ),
         InlineKeyboardButton("🗑 Удалить", callback_data=f"remove:{int(roblox_id)}"),
     )
+    place_id = snapshot.get("place_id")
+    if snapshot.get("status") == "in_game" and place_id:
+        join_url = roblox_api.web_join_link(place_id, snapshot.get("game_instance_id"))
+        if join_url:
+            keyboard.add(InlineKeyboardButton("🎮 Войти в его игру", url=join_url))
+        keyboard.add(
+            InlineKeyboardButton(
+                "⭐ Следить за этой игрой", callback_data=f"watch:{int(place_id)}"
+            )
+        )
     url = mini_app_url(chat_id, roblox_id)
     if url:
         keyboard.add(
@@ -365,6 +387,116 @@ def friends_keyboard(friends, chat_id=None):
     return keyboard
 
 
+# ---------- notification settings ----------
+
+def notify_text(user_id):
+    """Text of the notification settings screen."""
+    settings = db.get_notify_settings(user_id)
+    lines = ["🔔 Уведомления"]
+    if settings["watch_mode"] == "watch":
+        lines.append("Режим: только избранные игры.")
+    else:
+        lines.append("Режим: все игры.")
+    if settings["quiet_enabled"]:
+        quiet_now = activity.in_quiet_hours(
+            settings["quiet_start"], settings["quiet_end"]
+        )
+        line = (
+            f"Тихие часы: {settings['quiet_start']}–{settings['quiet_end']} (МСК)"
+        )
+        lines.append(line + (", сейчас тихо." if quiet_now else "."))
+        if quiet_now:
+            lines.append("Уведомления копятся в истории, но в чат не приходят.")
+    else:
+        lines.append("Тихие часы: выключены.")
+
+    games = db.get_watch_games(user_id)
+    lines.append("")
+    if games:
+        lines.append("Избранные игры:")
+        for row in games[:20]:
+            lines.append(
+                "• " + html.escape(row.get("name") or f"place {row['place_id']}")
+            )
+    else:
+        lines.append(
+            "Избранных игр нет. Откройте карточку друга, который в игре, "
+            "и нажмите «Следить за этой игрой»."
+        )
+    return "\n".join(lines)
+
+
+def notify_keyboard(user_id):
+    """Buttons of the notification settings screen."""
+    settings = db.get_notify_settings(user_id)
+    keyboard = InlineKeyboardMarkup(row_width=2)
+    mode_label = (
+        "🔀 Все игры" if settings["watch_mode"] == "watch" else "⭐ Только избранные"
+    )
+    keyboard.add(InlineKeyboardButton(mode_label, callback_data="notif:mode"))
+    quiet_label = (
+        "🔇 Выключить тихие часы"
+        if settings["quiet_enabled"]
+        else "🌙 Включить тихие часы"
+    )
+    keyboard.add(InlineKeyboardButton(quiet_label, callback_data="notif:quiet"))
+    keyboard.add(
+        InlineKeyboardButton("🕘 Время тихих часов", callback_data="notif:time")
+    )
+    for row in db.get_watch_games(user_id)[:10]:
+        name = row.get("name") or f"place {row['place_id']}"
+        keyboard.add(
+            InlineKeyboardButton(
+                ("✖ " + name)[:60], callback_data=f"unwatch:{int(row['place_id'])}"
+            )
+        )
+    return keyboard
+
+
+def show_notify(chat_id, notice=None):
+    text = notify_text(chat_id)
+    if notice:
+        text = f"{notice}\n\n{text}"
+    bot.send_message(
+        chat_id,
+        text[:3900],
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+        reply_markup=notify_keyboard(chat_id),
+    )
+
+
+def ask_quiet_time(message):
+    settings = db.get_notify_settings(message.chat.id)
+    bot.send_message(
+        message.chat.id,
+        "Отправьте время тихих часов в формате 23:00-08:00 (по Москве).\n"
+        f"Сейчас: {settings['quiet_start']}–{settings['quiet_end']}.",
+        reply_markup=main_menu(),
+    )
+    bot.register_next_step_handler(message, handle_quiet_input)
+
+
+def handle_quiet_input(message):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        handle_text(message)
+        return
+    parts = text.replace("—", "-").replace("–", "-").split("-")
+    start = end = None
+    if len(parts) == 2:
+        start = activity.format_clock(parts[0])
+        end = activity.format_clock(parts[1])
+    if not start or not end:
+        send_menu(message.chat.id, "Нужно два времени, например 23:00-08:00.")
+        return
+    if start == end:
+        send_menu(message.chat.id, "Начало и конец не могут совпадать.")
+        return
+    db.set_quiet_hours(message.chat.id, enabled=True, start=start, end=end)
+    show_notify(message.chat.id, f"Тихие часы: {start}–{end} (МСК).")
+
+
 # ---------- checking ----------
 
 def record_change(friend, old, new):
@@ -383,6 +515,22 @@ def record_change(friend, old, new):
     return spent
 
 
+def notify_allowed(settings, new, watch_ids):
+    """Quiet hours and the watchlist decide if a notice may be sent."""
+    settings = settings or {}
+    if settings.get("quiet_enabled") and activity.in_quiet_hours(
+        settings.get("quiet_start"), settings.get("quiet_end")
+    ):
+        return False
+    if settings.get("watch_mode") == "watch":
+        place_id = (new or {}).get("place_id")
+        try:
+            return int(place_id) in (watch_ids or set())
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 def check_user(user_id, notify=True):
     """Проверить всех друзей чата. Вернуть список (ник, статус, текст)."""
     friends = db.get_friends(user_id)
@@ -396,6 +544,11 @@ def check_user(user_id, notify=True):
         log.warning("Проверка чата %s не удалась: %s", user_id, exc)
         return []
 
+    settings = db.get_notify_settings(user_id)
+    watch_ids = (
+        db.watch_place_ids(user_id) if settings.get("watch_mode") == "watch" else set()
+    )
+
     results = []
     for friend in friends:
         new = statuses.get(friend["roblox_id"])
@@ -408,6 +561,10 @@ def check_user(user_id, notify=True):
             spent = record_change(friend, old, new)
             if notify and old.get("status"):
                 text = build_change_message(friend["username"], old, new, spent)
+                if text and not notify_allowed(settings, new, watch_ids):
+                    text = None
+        if new.get("status") == "in_game" and new.get("place_id"):
+            db.remember_game(new.get("place_id"), new.get("game"))
         db.save_snapshot(
             user_id, friend["roblox_id"], friend["username"], new
         )
@@ -422,7 +579,9 @@ def check_user(user_id, notify=True):
                     text,
                     parse_mode="HTML",
                     disable_web_page_preview=True,
-                    reply_markup=friend_keyboard(friend["roblox_id"], user_id),
+                    reply_markup=friend_keyboard(
+                        friend["roblox_id"], user_id, snapshot=new
+                    ),
                 )
             except Exception as exc:  # Telegram может быть недоступен
                 log.warning("Не могу отправить уведомление в %s: %s", user_id, exc)
@@ -622,7 +781,7 @@ def send_friend_card(chat_id, roblox_id):
         return
 
     text = build_profile_text(profile, profile.get("snapshot"))
-    keyboard = friend_keyboard(roblox_id, chat_id)
+    keyboard = friend_keyboard(roblox_id, chat_id, snapshot=profile.get("snapshot"))
     avatar = (profile.get("avatars") or {}).get("full")
     if avatar:
         try:
@@ -657,7 +816,9 @@ def show_history(chat_id, roblox_id):
         text[:3900],
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=friend_keyboard(roblox_id, chat_id),
+        reply_markup=friend_keyboard(
+            roblox_id, chat_id, snapshot=row_to_snapshot(friend)
+        ),
     )
 
 
@@ -762,6 +923,8 @@ def handle_text(message):
         manual_check(message)
     elif text == MENU_INTERVAL:
         ask_interval(message)
+    elif text == MENU_NOTIFY:
+        show_notify(message.chat.id)
     elif text == MENU_MINI:
         show_mini_app(message)
     else:
@@ -796,6 +959,44 @@ def handle_callback(call):
             send_friend_card(chat_id, roblox_id)
         else:
             show_friends(chat_id, notice="Данные обновлены.")
+    elif action == "notif":
+        if value == "mode":
+            current = db.get_notify_settings(chat_id)["watch_mode"]
+            mode = db.set_watch_mode(
+                chat_id, "all" if current == "watch" else "watch"
+            )
+            bot.answer_callback_query(
+                call.id,
+                "Только избранные игры." if mode == "watch" else "Все игры.",
+            )
+            show_notify(chat_id)
+        elif value == "quiet":
+            current = db.get_notify_settings(chat_id)["quiet_enabled"]
+            state = db.set_quiet_hours(chat_id, enabled=not current)
+            bot.answer_callback_query(
+                call.id,
+                "Тихие часы включены." if state["enabled"] else "Тихие часы выключены.",
+            )
+            show_notify(chat_id)
+        elif value == "time":
+            bot.answer_callback_query(call.id, "Укажите время.")
+            ask_quiet_time(call.message)
+        else:
+            bot.answer_callback_query(call.id, "Неизвестная настройка.")
+    elif action == "watch" and roblox_id:
+        name = db.game_name(roblox_id)
+        added = db.add_watch_game(chat_id, roblox_id, name)
+        bot.answer_callback_query(
+            call.id,
+            "Игра добавлена в избранные." if added else "Эта игра уже в списке.",
+        )
+        show_notify(chat_id)
+    elif action == "unwatch" and roblox_id:
+        removed = db.remove_watch_game(chat_id, roblox_id)
+        bot.answer_callback_query(
+            call.id, "Убрал из избранных." if removed else "Этой игры нет в списке."
+        )
+        show_notify(chat_id)
     else:
         bot.answer_callback_query(call.id, "Неизвестная команда.")
 
@@ -838,7 +1039,9 @@ def main():
     bot.register_callback_query_handler(handle_callback, func=lambda call: True)
 
     log.info("Бот запущен. База: %s", DB_PATH)
-    start_web_server(db, api, port=WEBAPP_PORT, host=WEBAPP_HOST)
+    start_web_server(
+        db, api, port=WEBAPP_PORT, host=WEBAPP_HOST, bot_token=BOT_TOKEN
+    )
 
     if public_webapp_url():
         log.info("Mini App URL: %s", mini_app_url())

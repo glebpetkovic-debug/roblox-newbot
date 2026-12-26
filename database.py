@@ -1,7 +1,13 @@
 """SQLite storage for tracked Roblox players.
 
-One table keeps the friends of every Telegram chat, another keeps
-the check interval of every chat.
+Tables:
+  friends        - players of every Telegram chat with the last snapshot
+  settings       - check interval of every chat
+  status_history - every status change (the timeline and the statistics)
+  avatar_sets    - last known avatar look
+  user_settings  - notification mode and quiet hours of a chat
+  watch_games    - games that always send a notification
+  known_games    - place id to game name, seen by the bot
 """
 
 import os
@@ -18,6 +24,7 @@ CREATE TABLE IF NOT EXISTS friends (
     last_status  TEXT,
     last_game    TEXT,
     last_place_id INTEGER,
+    last_game_instance_id TEXT,
     updated_at   TEXT,
     PRIMARY KEY (user_id, roblox_id)
 );
@@ -44,17 +51,46 @@ CREATE TABLE IF NOT EXISTS avatar_sets (
     asset_ids TEXT    NOT NULL,
     updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id       INTEGER PRIMARY KEY,
+    watch_mode    TEXT    NOT NULL DEFAULT 'all',
+    quiet_enabled INTEGER NOT NULL DEFAULT 0,
+    quiet_start   TEXT    NOT NULL DEFAULT '23:00',
+    quiet_end     TEXT    NOT NULL DEFAULT '08:00'
+);
+
+CREATE TABLE IF NOT EXISTS watch_games (
+    user_id  INTEGER NOT NULL,
+    place_id INTEGER NOT NULL,
+    name     TEXT,
+    added_at TEXT,
+    PRIMARY KEY (user_id, place_id)
+);
+
+CREATE TABLE IF NOT EXISTS known_games (
+    place_id   INTEGER PRIMARY KEY,
+    name       TEXT,
+    updated_at TEXT
+);
 """
 
 SNAPSHOT_SQL = (
     "INSERT INTO friends "
-    "(user_id, roblox_id, username, last_status, last_game, last_place_id, updated_at) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?) "
+    "(user_id, roblox_id, username, last_status, last_game, last_place_id, "
+    "last_game_instance_id, updated_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
     "ON CONFLICT (user_id, roblox_id) DO UPDATE SET "
     "last_status = excluded.last_status, "
     "last_game = excluded.last_game, "
     "last_place_id = excluded.last_place_id, "
+    "last_game_instance_id = excluded.last_game_instance_id, "
     "updated_at = excluded.updated_at"
+)
+
+# Columns added after the first release. Old databases get them here.
+MIGRATIONS = (
+    ("friends", "last_game_instance_id", "TEXT"),
 )
 
 
@@ -79,7 +115,17 @@ class TrackerDB:
     def init_db(self):
         with self._connect() as con:
             con.executescript(SCHEMA)
+            self._migrate(con)
         return self
+
+    def _migrate(self, con):
+        for table, column, kind in MIGRATIONS:
+            names = {
+                row["name"]
+                for row in con.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column not in names:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     # ---------- friends ----------
 
@@ -157,6 +203,7 @@ class TrackerDB:
                     snapshot.get("status"),
                     snapshot.get("game"),
                     snapshot.get("place_id"),
+                    snapshot.get("game_instance_id"),
                     now_iso(),
                 ),
             )
@@ -193,6 +240,28 @@ class TrackerDB:
         with self._connect() as con:
             rows = con.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
+
+    def get_events_since(self, roblox_ids, hours=24):
+        """Events of many players, oldest first, grouped by player id."""
+        ids = [int(rid) for rid in roblox_ids]
+        grouped = {rid: [] for rid in ids}
+        if not ids:
+            return grouped
+        since = (
+            datetime.now(timezone.utc) - timedelta(hours=float(hours))
+        ).isoformat(timespec="seconds")
+        marks = ",".join("?" for _ in ids)
+        sql = (
+            "SELECT * FROM status_history "
+            f"WHERE roblox_id IN ({marks}) AND timestamp >= ? "
+            "ORDER BY timestamp ASC, id ASC"
+        )
+        with self._connect() as con:
+            rows = con.execute(sql, ids + [since]).fetchall()
+        for row in rows:
+            item = dict(row)
+            grouped.setdefault(int(item["roblox_id"]), []).append(item)
+        return grouped
 
     def get_last_event(self, roblox_id):
         """Newest history event of one player, or None."""
@@ -255,3 +324,118 @@ class TrackerDB:
                 (int(user_id), seconds),
             )
         return seconds
+
+    # ---------- notification settings ----------
+
+    def get_notify_settings(self, user_id):
+        """Watch mode and quiet hours of one chat."""
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM user_settings WHERE user_id = ?", (int(user_id),)
+            ).fetchone()
+        if not row:
+            return {
+                "watch_mode": "all",
+                "quiet_enabled": False,
+                "quiet_start": "23:00",
+                "quiet_end": "08:00",
+            }
+        return {
+            "watch_mode": row["watch_mode"] or "all",
+            "quiet_enabled": bool(row["quiet_enabled"]),
+            "quiet_start": row["quiet_start"] or "23:00",
+            "quiet_end": row["quiet_end"] or "08:00",
+        }
+
+    def _ensure_settings(self, con, user_id):
+        con.execute(
+            "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)",
+            (int(user_id),),
+        )
+
+    def set_watch_mode(self, user_id, mode):
+        """mode is 'all' or 'watch'."""
+        mode = "watch" if str(mode) == "watch" else "all"
+        with self._connect() as con:
+            self._ensure_settings(con, user_id)
+            con.execute(
+                "UPDATE user_settings SET watch_mode = ? WHERE user_id = ?",
+                (mode, int(user_id)),
+            )
+        return mode
+
+    def set_quiet_hours(self, user_id, enabled=None, start=None, end=None):
+        with self._connect() as con:
+            self._ensure_settings(con, user_id)
+            current = self.get_notify_settings(user_id)
+            new_enabled = (
+                current["quiet_enabled"] if enabled is None else bool(enabled)
+            )
+            new_start = start or current["quiet_start"]
+            new_end = end or current["quiet_end"]
+            con.execute(
+                "UPDATE user_settings SET quiet_enabled = ?, quiet_start = ?, "
+                "quiet_end = ? WHERE user_id = ?",
+                (1 if new_enabled else 0, new_start, new_end, int(user_id)),
+            )
+        return {"enabled": new_enabled, "start": new_start, "end": new_end}
+
+    def add_watch_game(self, user_id, place_id, name=None):
+        """Add a game to the priority list. False when it is already there."""
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT 1 FROM watch_games WHERE user_id = ? AND place_id = ?",
+                (int(user_id), int(place_id)),
+            ).fetchone()
+            if row:
+                return False
+            con.execute(
+                "INSERT INTO watch_games (user_id, place_id, name, added_at) "
+                "VALUES (?, ?, ?, ?)",
+                (int(user_id), int(place_id), name, now_iso()),
+            )
+        return True
+
+    def remove_watch_game(self, user_id, place_id):
+        with self._connect() as con:
+            cur = con.execute(
+                "DELETE FROM watch_games WHERE user_id = ? AND place_id = ?",
+                (int(user_id), int(place_id)),
+            )
+        return cur.rowcount > 0
+
+    def get_watch_games(self, user_id):
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM watch_games WHERE user_id = ? ORDER BY added_at",
+                (int(user_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def watch_place_ids(self, user_id):
+        return {int(row["place_id"]) for row in self.get_watch_games(user_id)}
+
+    # ---------- known games ----------
+
+    def remember_game(self, place_id, name):
+        """Keep the last known name of a place, for the watchlist."""
+        if not place_id:
+            return
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO known_games (place_id, name, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT (place_id) DO UPDATE SET "
+                "name = COALESCE(excluded.name, known_games.name), "
+                "updated_at = excluded.updated_at",
+                (int(place_id), name, now_iso()),
+            )
+
+    def game_name(self, place_id):
+        if not place_id:
+            return None
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT name FROM known_games WHERE place_id = ?", (int(place_id),)
+            ).fetchone()
+        return row["name"] if row else None

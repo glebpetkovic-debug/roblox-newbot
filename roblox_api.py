@@ -28,6 +28,45 @@ CSRF_URL = "https://auth.roblox.com/v2/logout"
 
 PROFILE_URL = "https://www.roblox.com/users/{}/profile"
 GAME_URL = "https://www.roblox.com/games/{}"
+# Deep links: the first one opens the Roblox app on the exact server.
+JOIN_SCHEME = "roblox://experiences/start?placeId={place_id}"
+JOIN_SCHEME_SERVER = (
+    "roblox://experiences/start?placeId={place_id}&gameInstanceId={instance_id}"
+)
+# The https form works in any browser and opens the app too.
+WEB_JOIN_URL = "https://www.roblox.com/games/start?placeId={place_id}"
+WEB_JOIN_URL_SERVER = (
+    "https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={instance_id}"
+)
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def join_link(place_id, game_instance_id=None):
+    """roblox:// link for the app, or None without a place id."""
+    place_id = _as_int(place_id)
+    if not place_id:
+        return None
+    instance_id = str(game_instance_id).strip() if game_instance_id else ""
+    if instance_id:
+        return JOIN_SCHEME_SERVER.format(place_id=place_id, instance_id=instance_id)
+    return JOIN_SCHEME.format(place_id=place_id)
+
+
+def web_join_link(place_id, game_instance_id=None):
+    """https:// join link for buttons and browsers, or None."""
+    place_id = _as_int(place_id)
+    if not place_id:
+        return None
+    instance_id = str(game_instance_id).strip() if game_instance_id else ""
+    if instance_id:
+        return WEB_JOIN_URL_SERVER.format(place_id=place_id, instance_id=instance_id)
+    return WEB_JOIN_URL.format(place_id=place_id)
 
 # Avatar size for the profile card and the Mini App.
 AVATAR_SIZE = "420x420"
@@ -37,11 +76,11 @@ PRESENCE_TYPES = {0: "offline", 1: "online", 2: "in_game", 3: "studio"}
 
 STATUS_HIDDEN = {
     "status": "hidden", "game": None, "place_id": None, "playing": None,
-    "auth_required": False,
+    "game_instance_id": None, "universe_id": None, "auth_required": False,
 }
 STATUS_UNAVAILABLE = {
     "status": "unknown", "game": None, "place_id": None, "playing": None,
-    "auth_required": False,
+    "game_instance_id": None, "universe_id": None, "auth_required": False,
 }
 # Roblox refuses presence without a login cookie. The card explains why.
 STATUS_NEEDS_COOKIE = dict(STATUS_UNAVAILABLE, auth_required=True)
@@ -448,12 +487,20 @@ class RobloxAPI:
 
         presence_type = int(presence.get("userPresenceType", 0))
         status = PRESENCE_TYPES.get(presence_type, "offline")
-        place_id = presence.get("placeId") or presence.get("rootPlaceId")
+        place_id = _as_int(presence.get("placeId") or presence.get("rootPlaceId"))
+        instance_id = presence.get("gameInstanceId") or None
 
         if status in ("offline", "online"):
-            return {"status": status, "game": None, "place_id": None, "playing": None}
+            return {
+                "status": status,
+                "game": None,
+                "place_id": None,
+                "playing": None,
+                "game_instance_id": None,
+                "universe_id": None,
+            }
 
-        universe_id = presence.get("universeId") or presence.get("gameId")
+        universe_id = _as_int(presence.get("universeId") or presence.get("gameId"))
         game_name = presence.get("lastLocation")
         playing = None
         if universe_id:
@@ -470,6 +517,8 @@ class RobloxAPI:
             "game": game_name,
             "place_id": place_id,
             "playing": playing,
+            "game_instance_id": str(instance_id).strip() if instance_id else None,
+            "universe_id": universe_id,
         }
 
     def get_statuses(self, roblox_ids):

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>Roblox Friends Tracker</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="static/style.css" />
 </head>
 <body>
   <div class="glow"></div>
@@ -22,6 +22,11 @@
   </header>
 
   <main>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" type="button" data-view="friends">Friends</button>
+      <button class="tab" type="button" data-view="stats">Activity</button>
+    </nav>
+
     <section id="friends" class="view">
       <div class="searchbar">
         <input id="search" class="search" type="search" placeholder="🔍 Поиск по друзьям" autocomplete="off" />
@@ -45,12 +50,22 @@
       <div id="detail-body"></div>
     </section>
 
+    <section id="stats" class="view hidden">
+      <div class="toolbar">
+        <span class="muted small" id="stats-scope">Last 24 hours</span>
+        <button class="chip" id="stats-reload" type="button" aria-label="Refresh">🔄</button>
+      </div>
+      <div id="stats-body">
+        <p class="muted small">Loading activity...</p>
+      </div>
+    </section>
+
     <div id="error" class="error hidden">
       <p id="error-text"></p>
       <button class="chip" id="retry" type="button">🔄 Повторить</button>
     </div>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="static/app.js"></script>
 </body>
 </html>
