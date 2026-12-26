@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.db
+*.log
+__pycache__/
+*.pyc
+.git/
+.gitignore
+screenshots/
+roblox_bot_deploy.zip
+venv/
+.venv/
