@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Roblox Friends Tracker</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="glow"></div>
+
+  <header class="topbar" id="topbar">
+    <button class="back hidden" id="back" type="button" aria-label="Назад">‹</button>
+    <div class="brand">
+      <span class="logo">RF</span>
+      <div>
+        <h1>Roblox Friends Tracker</h1>
+        <p class="muted" id="subtitle">Друзья и их статусы</p>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="friends" class="view">
+      <div class="searchbar">
+        <input id="search" class="search" type="search" placeholder="🔍 Поиск по друзьям" autocomplete="off" />
+        <button class="chip" id="reload" type="button" aria-label="Обновить">🔄</button>
+      </div>
+      <div class="filters" id="filters">
+        <button class="chip filter active" type="button" data-filter="all">Все</button>
+        <button class="chip filter" type="button" data-filter="online">В сети</button>
+        <button class="chip filter" type="button" data-filter="in_game">В игре</button>
+      </div>
+      <div class="toolbar">
+        <span class="muted small" id="count"></span>
+      </div>
+      <div id="friends-list" class="cards"></div>
+      <p id="friends-empty" class="empty hidden">
+        Список пуст. Добавьте друга в боте.
+      </p>
+    </section>
+
+    <section id="detail" class="view hidden">
+      <div id="detail-body"></div>
+    </section>
+
+    <div id="error" class="error hidden">
+      <p id="error-text"></p>
+      <button class="chip" id="retry" type="button">🔄 Повторить</button>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
