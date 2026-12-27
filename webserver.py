@@ -115,7 +115,23 @@ def share_text(username, game, web_join_url=None):
     return "\n".join(lines)
 
 
-def friend_json(row, snapshot, avatar=None):
+def server_slot_hint(playing, max_players):
+    """'Full', 'Low slot' or None for a server with a known size."""
+    try:
+        playing = int(playing) if playing is not None else None
+        max_players = int(max_players) if max_players else None
+    except (TypeError, ValueError):
+        return None
+    if playing is None or not max_players:
+        return None
+    if playing >= max_players:
+        return "Full"
+    if max_players - playing <= 2:
+        return "Low slot"
+    return None
+
+
+def friend_json(row, snapshot, avatar=None, session=None, squad_size=0):
     snapshot = snapshot or {}
     rid = int(row["roblox_id"])
     place_id = snapshot.get("place_id") or row.get("last_place_id")
@@ -129,6 +145,9 @@ def friend_json(row, snapshot, avatar=None):
     join_url = roblox_api.join_link(place_id, instance_id)
     web_join_url = roblox_api.web_join_link(place_id, instance_id)
     status = snapshot.get("status") or "unknown"
+    session = session or {}
+    session_seconds = int(session.get("seconds") or 0)
+    squad_size = int(squad_size or 0)
     return {
         "roblox_id": rid,
         "username": row.get("username"),
@@ -143,6 +162,20 @@ def friend_json(row, snapshot, avatar=None):
         "server_full": bool(
             playing is not None and max_players and playing >= max_players
         ),
+        "slot_hint": server_slot_hint(playing, max_players),
+        # The session time comes from status checks, so it is an estimate.
+        "session_seconds": session_seconds,
+        "session_duration": (
+            activity.duration_en(session_seconds) if session_seconds else None
+        ),
+        "session_start": session.get("start"),
+        "session_estimate": True,
+        "long_session": bool(
+            session.get("ongoing")
+            and session_seconds >= activity.LONG_SESSION_SECONDS
+        ),
+        "squad_size": squad_size,
+        "squad_label": f"SQUAD x{squad_size}" if squad_size >= 2 else None,
         "avatar": avatar,
         "profile_url": roblox_api.PROFILE_URL.format(rid),
         "game_url": (
@@ -303,6 +336,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             except roblox_api.RobloxAPIError as exc:
                 log.warning("Statuses failed: %s", exc)
         avatars = avatars_for(ids) if ids else {}
+        events = db.get_events_since(ids, hours=24) if ids else {}
         friends = []
         for row in rows:
             snapshot = statuses.get(row["roblox_id"])
@@ -317,9 +351,36 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 }
             elif snapshot.get("status") == "in_game" and snapshot.get("place_id"):
                 db.remember_game(snapshot.get("place_id"), snapshot.get("game"))
+            ongoing = None
+            if snapshot.get("status") == "in_game":
+                ongoing = activity.current_session(
+                    events.get(int(row["roblox_id"]), [])
+                )
             friends.append(
-                friend_json(row, snapshot, avatars.get(row["roblox_id"]))
+                friend_json(
+                    row,
+                    snapshot,
+                    avatars.get(row["roblox_id"]),
+                    session=ongoing,
+                )
             )
+        # A squad is 2+ friends on the same server. Those cards go first.
+        groups = activity.shared_servers(friends)
+        sizes = {}
+        for group in groups["servers"]:
+            for member in group["friends"]:
+                sizes[int(member["roblox_id"])] = group["count"]
+        for friend in friends:
+            size = sizes.get(friend["roblox_id"], 0)
+            friend["squad_size"] = size
+            friend["squad_label"] = f"SQUAD x{size}" if size >= 2 else None
+        friends.sort(
+            key=lambda item: (
+                -(item.get("squad_size") or 0),
+                0 if item.get("status") == "in_game" else 1,
+                (item.get("username") or "").lower(),
+            )
+        )
         return rows, friends
 
     def settings_json(user_id):
@@ -407,6 +468,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             item["web_join_url"] = roblox_api.web_join_link(
                 group["place_id"], group["game_instance_id"]
             )
+            item["slot_hint"] = server_slot_hint(
+                group.get("playing"), group.get("max_players")
+            )
             item["share_text"] = share_text(
                 ", ".join(friend["username"] for friend in group["friends"]),
                 group["game"],
@@ -418,6 +482,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             item = dict(group)
             item["join_url"] = roblox_api.join_link(group["place_id"])
             item["web_join_url"] = roblox_api.web_join_link(group["place_id"])
+            item["slot_hint"] = server_slot_hint(
+                group.get("playing"), group.get("max_players")
+            )
             games.append(item)
         return jsonify(
             {
@@ -481,6 +548,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             playing = server.get("playing")
             max_players = server.get("max_players") or max_players
         web_join_url = roblox_api.web_join_link(place_id, instance_id)
+        ongoing = activity.current_session(events)
+        session_seconds = int((ongoing or {}).get("seconds") or 0)
 
         return jsonify(
             {
@@ -507,6 +576,17 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "max_players": max_players,
                 "server_full": bool(
                     playing is not None and max_players and playing >= max_players
+                ),
+                "slot_hint": server_slot_hint(playing, max_players),
+                "session_seconds": session_seconds,
+                "session_duration": (
+                    activity.duration_en(session_seconds) if session_seconds else None
+                ),
+                "session_start": (ongoing or {}).get("start"),
+                "session_estimate": True,
+                "long_session": bool(
+                    ongoing
+                    and session_seconds >= activity.LONG_SESSION_SECONDS
                 ),
                 "server": server,
                 "game_url": (
@@ -576,6 +656,11 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     if row.get("place_id")
                     else None
                 ),
+                "web_join_url": (
+                    roblox_api.web_join_link(row["place_id"])
+                    if row.get("place_id")
+                    else None
+                ),
             }
             for row in summary["top_games"]
         ]
@@ -627,6 +712,49 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             )
         streaks.sort(key=lambda row: (-row["days"], row["username"] or ""))
 
+        switches = []
+        for rid, friend_events in events.items():
+            info = activity.game_switches(friend_events, tz)
+            if info["changes"] <= 0:
+                continue
+            switches.append(
+                {
+                    "roblox_id": int(rid),
+                    "username": names.get(int(rid)) or f"ID {rid}",
+                    "avatar": avatars.get(int(rid)),
+                    "count": info["changes"],
+                    "sessions": info["sessions"],
+                    "games": info["games"],
+                }
+            )
+        switches.sort(key=lambda row: (-row["count"], row["username"] or ""))
+
+        # Squads come from the live status, so the page can show one
+        # shared server in Activity too.
+        _, live = live_friends(user_id)
+        squads = []
+        for group in activity.shared_servers(live)["servers"]:
+            item = dict(group)
+            item["web_join_url"] = roblox_api.web_join_link(
+                group["place_id"], group["game_instance_id"]
+            )
+            item["slot_hint"] = server_slot_hint(
+                group.get("playing"), group.get("max_players")
+            )
+            item["share_text"] = share_text(
+                ", ".join(friend["username"] for friend in group["friends"]),
+                group["game"],
+                item["web_join_url"],
+            )
+            squads.append(item)
+
+        invite_game = games[0] if games else None
+        invite_text = (
+            share_text("Your squad", invite_game["game"], invite_game["web_join_url"])
+            if invite_game
+            else share_text("Your squad", None, None)
+        )
+
         heat = activity.heatmap_days(long_events, tz)
 
         return jsonify(
@@ -649,6 +777,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     "days": 14,
                 },
                 "streaks": streaks,
+                "squads": squads,
+                "switches": switches,
+                "invite_text": invite_text,
             }
         )
 

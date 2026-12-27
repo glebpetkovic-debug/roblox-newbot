@@ -401,6 +401,52 @@ main { position: relative; z-index: 1; padding: 6px 16px 0; }
   background: rgba(255, 90, 90, .12);
 }
 
+/* squad, long session and server slot marks */
+
+.card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+
+.badge.squad {
+  color: #ffd27a;
+  border-color: rgba(255, 196, 107, .45);
+  background: rgba(255, 196, 107, .14);
+}
+
+.badge.long {
+  color: #9fd4ff;
+  border-color: rgba(47, 124, 255, .45);
+  background: rgba(47, 124, 255, .14);
+}
+
+.card-side { flex-wrap: wrap; justify-content: flex-end; }
+
+.slot-hint {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .3px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  color: #ffd27a;
+  border: 1px solid rgba(255, 196, 107, .45);
+  background: rgba(255, 196, 107, .12);
+  white-space: nowrap;
+}
+.slot-hint.full {
+  color: #ffb4b4;
+  border-color: rgba(255, 90, 90, .45);
+  background: rgba(255, 90, 90, .12);
+}
+
+.slot-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.switch-row { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.switch-row:last-child { border-bottom: 0; }
+.switch-row .row { border-bottom: 0; padding-bottom: 2px; }
+
 .heatmap {
   display: grid;
   grid-template-columns: repeat(24, 1fr);

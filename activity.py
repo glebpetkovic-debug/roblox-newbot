@@ -12,6 +12,10 @@ LOCAL_TZ = timezone(timedelta(hours=3))
 # A session shorter than this is noise, not a real game.
 MIN_SESSION_SECONDS = 0
 
+# A session this long gets the 'Long session' mark. The time comes from
+# status checks, so the mark is an estimate, not exact play time.
+LONG_SESSION_SECONDS = 3 * 60 * 60
+
 
 def parse_ts(value):
     """Turn a stored ISO timestamp into an aware datetime, or None."""
@@ -177,6 +181,27 @@ def sessions(events, now=None, min_seconds=MIN_SESSION_SECONDS, tz_offset=None):
         if closed["seconds"] >= min_seconds:
             result.append(closed)
     return result
+
+
+def current_session(events, now=None, tz_offset=None):
+    """The session that is still open, or None."""
+    current = now or datetime.now(timezone.utc)
+    for item in reversed(sessions(events, now=current, tz_offset=tz_offset)):
+        if item.get("ongoing"):
+            return item
+    return None
+
+
+def game_switches(events, tz_offset=None):
+    """Sessions and game changes of one player in the given events."""
+    items = sessions(events, tz_offset=tz_offset)
+    games = [item.get("game") or "Unknown game" for item in items]
+    changes = sum(1 for a, b in zip(games, games[1:]) if a != b)
+    return {
+        "sessions": len(items),
+        "changes": changes,
+        "games": list(dict.fromkeys(games)),
+    }
 
 
 def summarize_day(days_events, now=None, limit=5, tz_offset=None):

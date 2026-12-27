@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
@@ -11,12 +11,12 @@
   <div class="glow"></div>
 
   <header class="topbar" id="topbar">
-    <button class="back hidden" id="back" type="button" aria-label="Назад">‹</button>
+    <button class="back hidden" id="back" type="button" aria-label="Back">‹</button>
     <div class="brand">
       <span class="logo">RF</span>
       <div>
         <h1>Roblox Friends Tracker</h1>
-        <p class="muted" id="subtitle">Друзья и их статусы</p>
+        <p class="muted" id="subtitle">Friends and their statuses</p>
       </div>
     </div>
   </header>
@@ -30,20 +30,21 @@
 
     <section id="friends" class="view">
       <div class="searchbar">
-        <input id="search" class="search" type="search" placeholder="🔍 Поиск по друзьям" autocomplete="off" />
-        <button class="chip" id="reload" type="button" aria-label="Обновить">🔄</button>
+        <input id="search" class="search" type="search" placeholder="🔍 Search friends" autocomplete="off" />
+        <button class="chip" id="reload" type="button" aria-label="Refresh">🔄</button>
       </div>
       <div class="filters" id="filters">
-        <button class="chip filter active" type="button" data-filter="all">Все</button>
-        <button class="chip filter" type="button" data-filter="online">В сети</button>
-        <button class="chip filter" type="button" data-filter="in_game">В игре</button>
+        <button class="chip filter active" type="button" data-filter="all">All</button>
+        <button class="chip filter" type="button" data-filter="online">Online</button>
+        <button class="chip filter" type="button" data-filter="in_game">In game</button>
+        <button class="chip filter" type="button" data-filter="squad">Squads</button>
       </div>
       <div class="toolbar">
         <span class="muted small" id="count"></span>
       </div>
       <div id="friends-list" class="cards"></div>
       <p id="friends-empty" class="empty hidden">
-        Список пуст. Добавьте друга в боте.
+        No friends yet. Add a friend in the bot.
       </p>
     </section>
 
@@ -65,6 +66,12 @@
         <span class="muted small" id="stats-scope">Last 24 hours</span>
         <button class="chip" id="stats-reload" type="button" aria-label="Refresh">🔄</button>
       </div>
+      <div class="filters" id="stats-filters">
+        <button class="chip filter active" type="button" data-stats="all">All</button>
+        <button class="chip filter" type="button" data-stats="squads">Squads</button>
+        <button class="chip filter" type="button" data-stats="switches">Switches</button>
+        <button class="chip" id="stats-share" type="button">Share invite</button>
+      </div>
       <div id="stats-body">
         <p class="muted small">Loading activity...</p>
       </div>
@@ -72,7 +79,7 @@
 
     <div id="error" class="error hidden">
       <p id="error-text"></p>
-      <button class="chip" id="retry" type="button">🔄 Повторить</button>
+      <button class="chip" id="retry" type="button">🔄 Retry</button>
     </div>
   </main>
 
