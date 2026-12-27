@@ -342,6 +342,100 @@ class RobloxAPI:
                 break
         return fallback
 
+    def get_universe_id(self, place_id):
+        """Universe id of a place, or None."""
+        place_id = _as_int(place_id)
+        if not place_id:
+            return None
+        try:
+            data = self._request(
+                "GET",
+                f"https://apis.roblox.com/universes/v1/places/{place_id}/universe",
+            )
+        except RobloxAPIError as exc:
+            log.warning("Universe lookup failed for %s: %s", place_id, exc)
+            return None
+        return _as_int((data or {}).get("universeId"))
+
+    def get_place_details(self, place_id):
+        """Name, player count and the 'updated' stamp of a place."""
+        universe_id = self.get_universe_id(place_id)
+        if not universe_id:
+            return None
+        try:
+            data = self._request(
+                "GET",
+                f"{GAMES_URL}/v1/games",
+                params={"universeIds": universe_id},
+            )
+        except RobloxAPIError as exc:
+            log.warning("Place details failed for %s: %s", place_id, exc)
+            return None
+        games = (data or {}).get("data") or []
+        if not games:
+            return None
+        game = games[0]
+        return {
+            "place_id": int(place_id),
+            "universe_id": universe_id,
+            "name": game.get("name"),
+            "playing": _as_int(game.get("playing")),
+            "max_players": _as_int(game.get("maxPlayers")),
+            "visits": _as_int(game.get("visits")),
+            "updated": game.get("updated"),
+            "created": game.get("created"),
+            "url": GAME_URL.format(int(place_id)),
+            "web_join_url": web_join_link(place_id),
+        }
+
+    def get_game_servers(self, place_id, sort_order="Asc", pages=1, limit=100):
+        """Public server list of a place: emptiest (Asc) or fullest (Desc).
+
+        Each item: id, playing, max_players, ping, fps, join links.
+        """
+        place_id = _as_int(place_id)
+        if not place_id:
+            return []
+        order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
+        servers = []
+        cursor = None
+        for _ in range(max(1, int(pages))):
+            params = {"sortOrder": order, "limit": int(limit)}
+            if cursor:
+                params["cursor"] = cursor
+            try:
+                data = self._request(
+                    "GET",
+                    f"{GAMES_URL}/v1/games/{place_id}/servers/Public",
+                    params=params,
+                )
+            except RobloxAPIError as exc:
+                log.warning("Server list failed for %s: %s", place_id, exc)
+                break
+            for server in (data or {}).get("data") or []:
+                instance_id = server.get("id")
+                servers.append(
+                    {
+                        "id": instance_id,
+                        "playing": _as_int(server.get("playing")),
+                        "max_players": _as_int(server.get("maxPlayers")),
+                        "ping": _as_int(server.get("ping")),
+                        "fps": server.get("fps"),
+                        "join_url": join_link(place_id, instance_id),
+                        "web_join_url": web_join_link(place_id, instance_id),
+                    }
+                )
+            cursor = (data or {}).get("nextPageCursor")
+            if not cursor:
+                break
+        servers.sort(
+            key=lambda item: (
+                item["playing"] if item["playing"] is not None else 0
+            ),
+            reverse=order == "Desc",
+        )
+        return servers
+
     def check_cookie(self):
         """True when the cookie is valid, False when Roblox rejects it.
 
@@ -400,6 +494,38 @@ class RobloxAPI:
             except RobloxAPIError as exc:
                 log.warning("Count %s failed for %s: %s", key, roblox_id, exc)
         return counts
+
+    def get_friend_count(self, roblox_id):
+        """Number of friends of one player, or None."""
+        try:
+            data = self._request(
+                "GET",
+                f"{FRIENDS_URL}/v1/users/{int(roblox_id)}/friends/count",
+            )
+        except RobloxAPIError as exc:
+            log.warning("Friend count failed for %s: %s", roblox_id, exc)
+            return None
+        count = (data or {}).get("count")
+        return _as_int(count)
+
+    def get_asset_prices(self, asset_ids):
+        """{asset_id: price in Robux or None} for the avatar inspector."""
+        prices = {}
+        for raw in asset_ids:
+            try:
+                aid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            try:
+                data = self._request(
+                    "GET", f"{ECONOMY_URL}/v1/assets/{aid}/details"
+                )
+            except RobloxAPIError as exc:
+                log.warning("Asset price failed for %s: %s", aid, exc)
+                prices[aid] = None
+                continue
+            prices[aid] = _as_int((data or {}).get("PriceInRobux"))
+        return prices
 
     def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE):
         """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'."""

@@ -9,6 +9,7 @@
 </head>
 <body>
   <div class="glow"></div>
+  <canvas id="snow" class="snow hidden" aria-hidden="true"></canvas>
 
   <header class="topbar" id="topbar">
     <button class="back hidden" id="back" type="button" aria-label="Back">‹</button>
@@ -19,6 +20,7 @@
         <p class="muted" id="subtitle">Friends and their statuses</p>
       </div>
     </div>
+    <button class="chip snow-toggle" id="snow-toggle" type="button">Snow: Off</button>
   </header>
 
   <main>
@@ -26,6 +28,8 @@
       <button class="tab active" type="button" data-view="friends">Friends</button>
       <button class="tab" type="button" data-view="stats">Activity</button>
       <button class="tab" type="button" data-view="radar">Radar</button>
+      <button class="tab" type="button" data-view="tools">Tools</button>
+      <button class="tab hidden" id="tab-admin" type="button" data-view="admin">Admin</button>
     </nav>
 
     <section id="friends" class="view">
@@ -75,6 +79,58 @@
       <div id="stats-body">
         <p class="muted small">Loading activity...</p>
       </div>
+    </section>
+
+    <section id="tools" class="view hidden">
+      <section class="panel">
+        <h3>Server Finder</h3>
+        <p class="muted small">Search public servers of a place. Asc shows the emptiest servers, Desc the fullest.</p>
+        <div class="form-row">
+          <input id="finder-place" class="search" type="text" inputmode="numeric" placeholder="Place ID" autocomplete="off" />
+          <select id="finder-sort" class="search">
+            <option value="asc">Emptiest</option>
+            <option value="desc">Fullest</option>
+          </select>
+          <button class="chip" id="finder-go" type="button">Find servers</button>
+        </div>
+        <div id="finder-body"><p class="muted small">Enter a place ID to list servers.</p></div>
+      </section>
+
+      <section class="panel">
+        <h3>Invite Card</h3>
+        <p class="muted small">Make a join link and a ready message to forward.</p>
+        <div class="form-row">
+          <input id="invite-place" class="search" type="text" placeholder="Place ID or Roblox link" autocomplete="off" />
+          <input id="invite-instance" class="search" type="text" placeholder="Server ID (optional)" autocomplete="off" />
+          <button class="chip" id="invite-go" type="button">Generate</button>
+        </div>
+        <div id="invite-body"></div>
+      </section>
+
+      <section class="panel">
+        <h3>Friend List Watcher</h3>
+        <p class="muted small">The bot compares friend counts of tracked players every 30 minutes.</p>
+        <button class="chip" id="friend-watch-go" type="button">Show friend counts</button>
+        <div id="friend-watch-body"><p class="muted small">Press the button to load the list.</p></div>
+      </section>
+
+      <section class="panel">
+        <h3>Place Update Watcher</h3>
+        <p class="muted small">Get a push when the game itself updates, and when a friend joins it.</p>
+        <div class="form-row">
+          <input id="watch-place" class="search" type="text" inputmode="numeric" placeholder="Place ID" autocomplete="off" />
+          <button class="chip" id="watch-go" type="button">Watch place</button>
+        </div>
+        <div id="watch-body"><p class="muted small">No watched places yet.</p></div>
+      </section>
+    </section>
+
+    <section id="admin" class="view hidden">
+      <div class="toolbar">
+        <span class="muted small">Owner panel</span>
+        <button class="chip" id="admin-reload" type="button" aria-label="Refresh">🔄</button>
+      </div>
+      <div id="admin-body"><p class="muted small">Loading users...</p></div>
     </section>
 
     <div id="error" class="error hidden">

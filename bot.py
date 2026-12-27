@@ -59,6 +59,13 @@ COOKIE_CHECK_SECONDS = int(os.getenv("COOKIE_CHECK_SECONDS", str(30 * 60)))
 # Port for the Mini App server: PORT (hosting), then WEBAPP_PORT, then 8000.
 WEBAPP_PORT = int(os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "8000")
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
+DEFAULT_WEBAPP_URL = "https://roblox-friends-tracker.onrender.com"
+# The owner of the bot: only this Telegram id gets the Admin panel.
+ADMIN_ID = int(os.getenv("ADMIN_ID", "6433692943") or 0)
+# Place update watcher: check the game 'updated' field every 20 minutes.
+PLACE_CHECK_SECONDS = int(os.getenv("PLACE_CHECK_SECONDS", str(20 * 60)))
+# Friend list watcher: compare friend counts every 30 minutes.
+FRIEND_WATCH_SECONDS = int(os.getenv("FRIEND_WATCH_SECONDS", str(30 * 60)))
 
 
 def public_webapp_url():
@@ -66,6 +73,7 @@ def public_webapp_url():
     return (
         os.getenv("WEBAPP_URL", "").strip()
         or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or DEFAULT_WEBAPP_URL
     )
 
 MENU_ADD = "➕ Добавить друга"
@@ -336,7 +344,13 @@ def main_menu():
     keyboard = ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.row(KeyboardButton(MENU_ADD), KeyboardButton(MENU_LIST))
     keyboard.row(KeyboardButton(MENU_CHECK), KeyboardButton(MENU_INTERVAL))
-    keyboard.row(KeyboardButton(MENU_NOTIFY), KeyboardButton(MENU_MINI))
+    url = mini_app_url()
+    if url and url.startswith("https://"):
+        # Reply keyboard button opens the Mini App directly.
+        mini = KeyboardButton(MENU_MINI, web_app=WebAppInfo(url=url))
+    else:
+        mini = KeyboardButton(MENU_MINI)
+    keyboard.row(KeyboardButton(MENU_NOTIFY), mini)
     return keyboard
 
 
@@ -636,6 +650,7 @@ def check_user(user_id, notify=True):
     watch_ids = (
         db.watch_place_ids(user_id) if settings.get("watch_mode") == "watch" else set()
     )
+    place_ids = db.place_watch_ids(user_id)
 
     results = []
     for friend in friends:
@@ -673,6 +688,22 @@ def check_user(user_id, notify=True):
                 )
             except Exception as exc:  # Telegram может быть недоступен
                 log.warning("Не могу отправить уведомление в %s: %s", user_id, exc)
+        # A subscription to a place also reports a friend entering it.
+        if (
+            notify
+            and bot
+            and not text
+            and changed
+            and new.get("status") == "in_game"
+            and new.get("place_id")
+            and int(new["place_id"]) in place_ids
+            and (
+                old.get("status") != "in_game"
+                or old.get("place_id") != new.get("place_id")
+            )
+            and notify_allowed(settings, new, watch_ids | place_ids)
+        ):
+            notify_place_entry(user_id, friend, new)
         results.append((friend["username"], new, text))
     if notify and bot:
         try:
@@ -680,6 +711,138 @@ def check_user(user_id, notify=True):
         except Exception:
             log.exception("Радар упал для чата %s", user_id)
     return results
+
+
+def notify_place_entry(user_id, friend, snapshot):
+    """Push for a friend who joined a place the chat watches for updates."""
+    text = (
+        f"🎯 {html.escape(friend['username'])} зашёл(ла) в отслеживаемую игру "
+        f"{html.escape(snapshot.get('game') or 'игру')}."
+    )
+    keyboard = InlineKeyboardMarkup()
+    url = roblox_api.web_join_link(
+        snapshot.get("place_id"), snapshot.get("game_instance_id")
+    )
+    if url:
+        keyboard.add(InlineKeyboardButton("🎮 Join Game", url=url))
+    try:
+        bot.send_message(
+            user_id,
+            text,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+            reply_markup=keyboard,
+        )
+    except Exception as exc:
+        log.warning("Уведомление о входе в плейс не ушло в %s: %s", user_id, exc)
+
+
+def check_place_updates():
+    """Check every watched place for a new 'updated' stamp. Notify the chat."""
+    rows = db.all_place_watchers()
+    cache = {}
+    sent = 0
+    for row in rows:
+        place_id = int(row["place_id"])
+        if place_id not in cache:
+            try:
+                cache[place_id] = api.get_place_details(place_id)
+            except roblox_api.RobloxAPIError as exc:
+                log.warning("Плейс %s не проверился: %s", place_id, exc)
+                cache[place_id] = None
+        details = cache[place_id]
+        if not details or not details.get("updated"):
+            continue
+        new_stamp = str(details["updated"])
+        old_stamp = row.get("last_updated")
+        db.set_place_watcher_updated(
+            row["user_id"], place_id, new_stamp, details.get("name")
+        )
+        if old_stamp is None or str(old_stamp) == new_stamp:
+            continue
+        if not bot:
+            continue
+        text = (
+            f"🆕 Игра обновилась: {html.escape(details.get('name') or 'place')}"
+            f"\nID плейса: {format_number(place_id)}"
+            f"\nВремя обновления: {html.escape(new_stamp)}"
+        )
+        keyboard = InlineKeyboardMarkup()
+        url = details.get("web_join_url") or roblox_api.web_join_link(place_id)
+        if url:
+            keyboard.add(InlineKeyboardButton("🎮 Join Game", url=url))
+        try:
+            bot.send_message(
+                int(row["user_id"]),
+                text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=keyboard,
+            )
+            sent += 1
+        except Exception as exc:
+            log.warning("Обновление плейса не ушло: %s", exc)
+    return sent
+
+
+def check_friend_lists():
+    """Compare the friend count of tracked players and tell every chat."""
+    watchers = {}
+    for user_id in db.all_user_ids():
+        for friend in db.get_friends(user_id):
+            watchers.setdefault(int(friend["roblox_id"]), []).append(
+                (int(user_id), friend["username"])
+            )
+    sent = 0
+    for roblox_id, chats in watchers.items():
+        try:
+            count = api.get_friend_count(roblox_id)
+        except roblox_api.RobloxAPIError as exc:
+            log.warning("Список друзей %s не проверился: %s", roblox_id, exc)
+            continue
+        if count is None:
+            continue
+        old = db.save_friend_count(roblox_id, count)
+        if old is None or int(old) == int(count) or not bot:
+            continue
+        diff = int(count) - int(old)
+        arrow = "+" if diff > 0 else "−"
+        for user_id, username in chats:
+            text = (
+                f"👥 У {html.escape(username)} теперь {format_number(count)} друзей "
+                f"({arrow}{format_number(abs(diff))})."
+            )
+            keyboard = friend_keyboard(roblox_id, user_id)
+            try:
+                bot.send_message(
+                    user_id,
+                    text,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=keyboard,
+                )
+                sent += 1
+            except Exception as exc:
+                log.warning("Смена списка друзей не ушла в %s: %s", user_id, exc)
+    return sent
+
+
+def friend_watch_loop(stop_event, tick=FRIEND_WATCH_SECONDS):
+    """Background check of friend counts. The first run waits one tick."""
+    while not stop_event.wait(tick):
+        try:
+            check_friend_lists()
+        except Exception:
+            log.exception("Проверка списков друзей упала")
+
+
+def place_watch_loop(stop_event, tick=PLACE_CHECK_SECONDS):
+    """Background check of watched games. The first run waits one tick."""
+    while not stop_event.wait(tick):
+        try:
+            check_place_updates()
+        except Exception:
+            log.exception("Проверка обновлений игр упала")
 
 
 def check_avatar(user_id, friend, notify=True):
@@ -1000,7 +1163,60 @@ def send_menu(chat_id, text):
     )
 
 
+def handle_admin(message):
+    """Owner-only summary: all chats and the targets they track."""
+    if not ADMIN_ID or int(message.from_user.id) != int(ADMIN_ID):
+        return
+    users = db.admin_users()
+    counts = db.count_targets()
+    lines = [
+        "🛠 <b>Админ-панель</b>",
+        f"Пользователей в боте: {format_number(db.count_users())}",
+        f"Всего отслеживаемых целей: {format_number(counts['friends'] + counts['watch_games'])}",
+        f"Друзей: {format_number(counts['friends'])} · избранных игр: {format_number(counts['watch_games'])}",
+        "",
+    ]
+    for user in users:
+        name = user.get("first_name") or ""
+        if user.get("username"):
+            name = (name + " @" + user["username"]).strip()
+        head = f"👤 {html.escape(name or 'без имени')} · ID {format_number(user['user_id'])}"
+        lines.append(head)
+        lines.append(
+            f"   Вход: {html.escape(str(user.get('first_seen') or '—'))} · "
+            f"Активность: {html.escape(str(user.get('last_seen') or '—'))}"
+        )
+        friends = user.get("friends") or []
+        if friends:
+            lines.append("   Друзья:")
+            for friend in friends:
+                lines.append(
+                    f"   • {html.escape(friend['username'])} (ID {format_number(friend['roblox_id'])})"
+                )
+        else:
+            lines.append("   Друзья: нет")
+        games = user.get("watch_games") or []
+        places = user.get("place_watchers") or []
+        if games or places:
+            names = [f"{html.escape(g['name'])} ({format_number(g['place_id'])})" for g in games + places]
+            lines.append("   Игры: " + ", ".join(names))
+    text = "\n".join(lines)
+    if len(text) > 3900:
+        text = text[:3900] + "\n..."
+    send_menu(message.chat.id, text)
+
+
 def handle_start(message):
+    try:
+        user = message.from_user
+        db.touch_user(
+            message.chat.id,
+            getattr(user, "username", None),
+            getattr(user, "first_name", None),
+            getattr(user, "last_name", None),
+        )
+    except Exception:
+        log.warning("Не могу запомнить пользователя", exc_info=True)
     db.get_interval(message.chat.id)
     send_menu(
         message.chat.id,
@@ -1030,6 +1246,17 @@ def handle_add_input(message):
         return
     if not text:
         send_menu(message.chat.id, "Пустое сообщение. Нажмите «Добавить друга» ещё раз.")
+        return
+    # A pasted invite or share text is not a nickname.
+    lowered = text.lower()
+    if "\n" in text or "\r" in text or "sent from roblox friends tracker" in lowered or "roblox.com/" in lowered:
+        send_menu(
+            message.chat.id,
+            "Это похоже на текст приглашения, а не на ник.\n"
+            "Отправьте чистый ник или числовой ID игрока Roblox.\n"
+            "Например: Roblox, 1 или 1 234 567.",
+        )
+        bot.register_next_step_handler(message, handle_add_input)
         return
 
     clean = text.replace(",", "").replace(" ", "")
@@ -1272,6 +1499,8 @@ def handle_text(message):
         send_backup(message)
     elif text == "/restore":
         ask_restore(message)
+    elif text.split("@")[0] == "/admin":
+        handle_admin(message)
     else:
         send_menu(message.chat.id, "Пользуйтесь кнопками ниже.")
 
@@ -1429,6 +1658,7 @@ def main():
         )
 
     bot.register_message_handler(handle_start, commands=["start"])
+    bot.register_message_handler(handle_admin, commands=["admin"])
     bot.register_message_handler(handle_help, commands=["help"])
     bot.register_message_handler(handle_text, content_types=["text"])
     bot.register_message_handler(restore_backup, content_types=["document"])
@@ -1452,6 +1682,8 @@ def main():
     start_checker()
     start_worker(digest_loop, "digest")
     start_worker(cookie_loop, "roblox-cookie")
+    start_worker(place_watch_loop, "place-watch")
+    start_worker(friend_watch_loop, "friend-watch")
     polling_loop()
 
 

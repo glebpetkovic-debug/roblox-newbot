@@ -13,6 +13,12 @@ It serves the static files from webapp/ and JSON endpoints:
   POST /api/watch            add or remove a game from the watchlist
   GET  /api/backup           JSON backup (X-Backup-Token)
   POST /api/restore          JSON restore (X-Backup-Token)
+  GET  /api/me               who the signed initData belongs to
+  GET  /api/admin            owner only: all chats and their targets
+  GET  /api/servers          public server list of a place
+  POST /api/invite           join link and share text
+  GET  /api/place-watch      places watched for game updates
+  POST /api/place-watch      add or remove a place watcher
 
 Auth: every /api/ call needs a valid Telegram initData (HMAC-SHA256 with
 the bot token). The chat id comes only from that signed data. A loose
@@ -61,6 +67,26 @@ mimetypes.add_type("application/json", ".json")
 API_PREFIX = "/api/"
 # Telegram signs initData for 24 hours; older data is not trusted.
 INIT_DATA_MAX_AGE = 24 * 60 * 60
+# The owner of the bot: the only chat that may open the Admin tab.
+ADMIN_ID = int(os.getenv("ADMIN_ID", "6433692943") or 0)
+
+
+def parse_link_place(text):
+    """Place and instance ids from a Roblox link or from plain numbers."""
+    raw = str(text or "").strip()
+    place_id = None
+    instance_id = None
+    if raw:
+        pairs = dict(parse_qsl(raw.split("?", 1)[1])) if "?" in raw else {}
+        for key in ("placeId", "placeid"):
+            if pairs.get(key, "").isdigit():
+                place_id = int(pairs[key])
+        for key in ("gameInstanceId", "gameinstanceid"):
+            if pairs.get(key):
+                instance_id = pairs[key]
+        if place_id is None and raw.isdigit():
+            place_id = int(raw)
+    return place_id, instance_id
 
 
 def status_label(status):
@@ -225,6 +251,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         pass
 
     token = (bot_token or os.getenv("BOT_TOKEN", "")).strip() or None
+    admin_id = int(os.getenv("ADMIN_ID", str(ADMIN_ID)) or 0)
     if allow_insecure is None:
         allow_insecure = os.getenv("ALLOW_INSECURE_DEV", "").strip() == "1"
     # Strict by default. The dev mode needs an explicit flag.
@@ -279,6 +306,15 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         """
         user = telegram_user()
         if user:
+            try:
+                db.touch_user(
+                    int(user["id"]),
+                    user.get("username"),
+                    user.get("first_name"),
+                    user.get("last_name"),
+                )
+            except Exception:  # a name must never block a call
+                log.warning("Could not remember the chat", exc_info=True)
             return int(user["id"])
         if strict:
             return None
@@ -305,6 +341,19 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 jsonify({"error": "initData is missing or not valid"}),
                 401,
             )
+        return None
+
+    def is_admin(user_id):
+        return bool(admin_id) and bool(user_id) and int(user_id) == admin_id
+
+    def admin_error():
+        """403 for every chat except the owner."""
+        user = telegram_user()
+        if strict and not user:
+            return auth_error()
+        user_id = int(user["id"]) if user else resolve_user_id()
+        if not is_admin(user_id):
+            return jsonify({"error": "admin only"}), 403
         return None
 
     def backup_allowed():
@@ -382,6 +431,71 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             )
         )
         return rows, friends
+
+    def also_on_server(user_id, place_id, instance_id, roblox_id):
+        """Other tracked friends of this chat on the same server."""
+        if not user_id or not place_id or not instance_id:
+            return []
+        everyone = []
+        for row in db.get_friends(user_id):
+            if int(row["roblox_id"]) == int(roblox_id):
+                continue
+            if int(row.get("last_place_id") or 0) != int(place_id):
+                continue
+            if str(row.get("last_game_instance_id") or "") != str(instance_id):
+                continue
+            if (row.get("last_status") or "") != "in_game":
+                continue
+            everyone.append(
+                {
+                    "roblox_id": int(row["roblox_id"]),
+                    "username": row["username"],
+                }
+            )
+        return everyone
+
+    def place_watch_json(user_id):
+        rows = db.get_place_watchers(user_id)
+        items = []
+        for row in rows:
+            place_id = int(row["place_id"])
+            items.append(
+                {
+                    "place_id": place_id,
+                    "name": row.get("name") or f"place {place_id}",
+                    "last_updated": row.get("last_updated"),
+                    "added_at": row.get("added_at"),
+                    "url": roblox_api.GAME_URL.format(place_id),
+                    "join_url": roblox_api.join_link(place_id),
+                }
+            )
+        return {"user_id": user_id, "places": items}
+
+    def friend_watch_json(user_id):
+        """Friend counts of the tracked players, with the last change."""
+        rows = db.get_friends(user_id)
+        counts = db.friend_count_rows([row["roblox_id"] for row in rows])
+        items = []
+        for row in rows:
+            rid = int(row["roblox_id"])
+            info = counts.get(rid) or {}
+            current = info.get("friends")
+            previous = info.get("previous")
+            items.append(
+                {
+                    "roblox_id": rid,
+                    "username": row["username"],
+                    "friends": current,
+                    "previous": previous,
+                    "change": (
+                        int(current) - int(previous)
+                        if current is not None and previous is not None
+                        else None
+                    ),
+                    "updated_at": info.get("updated_at"),
+                }
+            )
+        return {"user_id": user_id, "friends": items}
 
     def settings_json(user_id):
         settings = db.get_notify_settings(user_id)
@@ -500,6 +614,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         bad = auth_error()
         if bad:
             return bad
+        user_id = resolve_user_id()
         try:
             snapshot = api.get_status(roblox_id)
         except roblox_api.RobloxAPIError as exc:
@@ -521,6 +636,29 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         avatars = profile.get("avatars") or {}
         counts = profile.get("counts") or {}
         wearing = profile.get("wearing") or {}
+        # Avatar Inspector: names plus prices of the worn items.
+        wearing_items = list(wearing.get("items") or [])
+        asset_ids = []
+        for item in wearing_items:
+            try:
+                asset_ids.append(int(item.get("id")))
+            except (TypeError, ValueError):
+                continue
+        prices = {}
+        if asset_ids:
+            try:
+                prices = api.get_asset_prices(asset_ids)
+            except Exception as exc:  # prices must not break the card
+                log.warning("Asset prices failed for %s: %s", roblox_id, exc)
+        skin_cost = 0
+        for item in wearing_items:
+            try:
+                price = prices.get(int(item.get("id")))
+            except (TypeError, ValueError):
+                price = None
+            item["price"] = price
+            if price:
+                skin_cost += int(price)
         badges = profile.get("badges") or []
         badges_hint = None
         if not badges:
@@ -550,6 +688,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         web_join_url = roblox_api.web_join_link(place_id, instance_id)
         ongoing = activity.current_session(events)
         session_seconds = int((ongoing or {}).get("seconds") or 0)
+        also = also_on_server(user_id, place_id, instance_id, roblox_id)
 
         return jsonify(
             {
@@ -566,7 +705,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     if snapshot.get("auth_required")
                     else None
                 ),
-                "wearing": wearing.get("items") or [],
+                "wearing": wearing_items,
+                "skin_cost": skin_cost,
+                "skin_items": len(wearing_items),
                 "badges": badges,
                 "badges_hint": badges_hint,
                 "game": snapshot.get("game"),
@@ -588,6 +729,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     ongoing
                     and session_seconds >= activity.LONG_SESSION_SECONDS
                 ),
+                "also_on_server": also,
+                "squad_size": (len(also) + 1) if also else 1,
+                "squad_label": f"SQUAD x{len(also) + 1}" if also else None,
                 "server": server,
                 "game_url": (
                     roblox_api.GAME_URL.format(int(place_id)) if place_id else None
@@ -860,6 +1004,160 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             name = body.get("name") or db.game_name(place_id)
             db.add_watch_game(user_id, place_id, name)
         return jsonify(settings_json(user_id))
+
+    @app.get("/api/me")
+    def api_me():
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        user = telegram_user() or {}
+        return jsonify(
+            {
+                "user_id": user_id,
+                "is_admin": is_admin(user_id),
+                "username": user.get("username"),
+                "first_name": user.get("first_name"),
+            }
+        )
+
+    @app.get("/api/admin")
+    def api_admin():
+        bad = admin_error()
+        if bad:
+            return bad
+        users = db.admin_users()
+        counts = db.count_targets()
+        total_friends = sum(len(user["friends"]) for user in users)
+        total_games = sum(len(user["watch_games"]) for user in users)
+        return jsonify(
+            {
+                "stats": {
+                    "users": db.count_users(),
+                    "friends": total_friends,
+                    "tracked_targets": total_friends + total_games,
+                    "watch_games": total_games,
+                    "place_watchers": counts.get("place_watchers", 0),
+                },
+                "users": users,
+            }
+        )
+
+    @app.get("/api/servers")
+    def api_servers():
+        bad = auth_error()
+        if bad:
+            return bad
+        try:
+            place_id = int(request.args.get("place_id") or 0)
+        except (TypeError, ValueError):
+            place_id = 0
+        if not place_id:
+            return jsonify({"error": "place_id is missing"}), 400
+        order = "Desc" if (request.args.get("sort") or "").lower().startswith("desc") else "Asc"
+        try:
+            place = api.get_place_details(place_id)
+        except roblox_api.RobloxAPIError as exc:
+            log.warning("Place details failed for %s: %s", place_id, exc)
+            place = None
+        try:
+            servers = api.get_game_servers(place_id, sort_order=order)
+        except roblox_api.RobloxAPIError as exc:
+            log.warning("Server list failed for %s: %s", place_id, exc)
+            servers = []
+        for server in servers:
+            server["slot_hint"] = server_slot_hint(
+                server.get("playing"), server.get("max_players")
+            )
+        return jsonify(
+            {
+                "place_id": place_id,
+                "sort": order.lower(),
+                "name": (place or {}).get("name"),
+                "max_players": (place or {}).get("max_players"),
+                "servers": servers[:50],
+            }
+        )
+
+    @app.post("/api/invite")
+    def api_invite():
+        bad = auth_error()
+        if bad:
+            return bad
+        body = request.get_json(silent=True) or {}
+        place_id, instance_id = parse_link_place(
+            body.get("link") or body.get("url") or ""
+        )
+        if place_id is None:
+            place_id, instance_id = parse_link_place(body.get("place_id"))
+        if instance_id is None and body.get("game_instance_id"):
+            instance_id = str(body.get("game_instance_id")).strip()
+        if not place_id:
+            return jsonify({"error": "place_id is missing"}), 400
+        name = body.get("name") or db.game_name(place_id)
+        if not name:
+            details = api.get_place_details(place_id) or {}
+            name = details.get("name")
+        web_url = roblox_api.web_join_link(place_id, instance_id)
+        return jsonify(
+            {
+                "place_id": int(place_id),
+                "game_instance_id": instance_id,
+                "name": name,
+                "join_url": roblox_api.join_link(place_id, instance_id),
+                "web_join_url": web_url,
+                "share_text": share_text(name or "Roblox", name, web_url),
+            }
+        )
+
+    @app.get("/api/place-watch")
+    def api_place_watch_get():
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        return jsonify(place_watch_json(user_id))
+
+    @app.post("/api/place-watch")
+    def api_place_watch_post():
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        body = request.get_json(silent=True) or {}
+        place_id, _ = parse_link_place(body.get("place_id"))
+        if not place_id:
+            return jsonify({"error": "place_id is missing"}), 400
+        if body.get("remove"):
+            db.remove_place_watcher(user_id, place_id)
+            return jsonify(place_watch_json(user_id))
+        details = {}
+        try:
+            details = api.get_place_details(place_id) or {}
+        except roblox_api.RobloxAPIError as exc:
+            log.warning("Place details failed for %s: %s", place_id, exc)
+        db.add_place_watcher(
+            user_id, place_id, details.get("name"), details.get("updated")
+        )
+        if details.get("name"):
+            db.remember_game(place_id, details.get("name"))
+        return jsonify(place_watch_json(user_id))
+
+    @app.get("/api/friend-watch")
+    def api_friend_watch():
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        return jsonify(friend_watch_json(user_id))
 
     @app.get("/api/backup")
     def api_backup():

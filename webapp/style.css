@@ -1,3 +1,90 @@
+/* glassmorphism */
+
+.panel, .card, .radar-card, .stat, .game-row, .search, .chip, .btn {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.panel, .radar-card {
+  background: rgba(26, 26, 40, .55);
+  border: 1px solid rgba(255, 255, 255, .08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+
+.card {
+  background: linear-gradient(160deg, rgba(40, 40, 60, .55), rgba(18, 18, 28, .5));
+  border: 1px solid rgba(255, 255, 255, .08);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+.chip, .btn, .search {
+  background: rgba(255, 255, 255, .06);
+  border: 1px solid rgba(255, 255, 255, .1);
+}
+
+/* passport card */
+
+.passport {
+  background: linear-gradient(150deg, rgba(255, 61, 100, .16), rgba(47, 124, 255, .12));
+  border: 1px solid rgba(255, 255, 255, .14);
+}
+.passport-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.passport-mark {
+  font-weight: 800;
+  letter-spacing: 2px;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .12);
+}
+
+/* avatar inspector */
+
+.inspector {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .05);
+  border: 1px solid rgba(255, 255, 255, .08);
+}
+.inspector-body { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.inspector-arrow {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.price { color: #ffd27a; font-weight: 700; }
+
+/* forms and tools */
+
+.form-row { display: grid; gap: 8px; margin: 10px 0; }
+.form-row .search { width: 100%; }
+select.search { appearance: none; }
+.server-id { word-break: break-all; margin-top: 4px; }
+
+/* snow */
+
+.snow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.snow-toggle { margin-left: auto; font-size: 11px; padding: 6px 10px; }
+
 :root {
   --bg: #08080d;
   --panel: #12121c;

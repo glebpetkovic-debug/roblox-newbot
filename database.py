@@ -39,6 +39,9 @@ TABLES = (
     "watch_games",
     "known_games",
     "bot_state",
+    "users",
+    "place_watchers",
+    "friend_counts",
 )
 
 SCHEMA = """
@@ -104,6 +107,31 @@ CREATE TABLE IF NOT EXISTS known_games (
 CREATE TABLE IF NOT EXISTS bot_state (
     key   TEXT PRIMARY KEY,
     value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id    INTEGER PRIMARY KEY,
+    username   TEXT,
+    first_name TEXT,
+    last_name  TEXT,
+    first_seen TEXT,
+    last_seen  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS friend_counts (
+    roblox_id  INTEGER PRIMARY KEY,
+    friends    INTEGER,
+    previous   INTEGER,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS place_watchers (
+    user_id      INTEGER NOT NULL,
+    place_id     INTEGER NOT NULL,
+    name         TEXT,
+    last_updated TEXT,
+    added_at     TEXT,
+    PRIMARY KEY (user_id, place_id)
 );
 """
 
@@ -817,6 +845,193 @@ class TrackerDB:
                 (str(key), None if value is None else str(value)),
             )
         return value
+
+    # ---------- users (for the owner panel) ----------
+
+    def touch_user(self, user_id, username=None, first_name=None, last_name=None):
+        """Remember a chat: first login, last activity and the name."""
+        stamp = now_iso()
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO users (user_id, username, first_name, last_name, "
+                "first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (user_id) DO UPDATE SET "
+                "username = COALESCE(excluded.username, users.username), "
+                "first_name = COALESCE(excluded.first_name, users.first_name), "
+                "last_name = COALESCE(excluded.last_name, users.last_name), "
+                "last_seen = excluded.last_seen",
+                (
+                    int(user_id),
+                    username,
+                    first_name,
+                    last_name,
+                    stamp,
+                    stamp,
+                ),
+            )
+        return stamp
+
+    def count_users(self):
+        with self._connect() as con:
+            row = con.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+        return int(row["n"]) if row else 0
+
+    def count_targets(self):
+        """How many friend links and watched games exist in total."""
+        with self._connect() as con:
+            friends = con.execute("SELECT COUNT(*) AS n FROM friends").fetchone()
+            games = con.execute("SELECT COUNT(*) AS n FROM watch_games").fetchone()
+            places = con.execute(
+                "SELECT COUNT(*) AS n FROM place_watchers"
+            ).fetchone()
+        return {
+            "friends": int(friends["n"]) if friends else 0,
+            "watch_games": int(games["n"]) if games else 0,
+            "place_watchers": int(places["n"]) if places else 0,
+        }
+
+    def admin_users(self):
+        """Every chat with its name, dates, friends and tracked games."""
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM users ORDER BY first_seen"
+            ).fetchall()
+        users = [dict(row) for row in rows]
+        known = {int(row["user_id"]) for row in users}
+        # A chat that added a friend before this table existed still shows.
+        for user_id in self.all_user_ids():
+            if user_id not in known:
+                users.append({"user_id": user_id, "username": None})
+        result = []
+        for row in users:
+            user_id = int(row["user_id"])
+            friends = [
+                {
+                    "roblox_id": int(friend["roblox_id"]),
+                    "username": friend["username"],
+                    "last_status": friend.get("last_status"),
+                    "last_game": friend.get("last_game"),
+                }
+                for friend in self.get_friends(user_id)
+            ]
+            games = [
+                {
+                    "place_id": int(game["place_id"]),
+                    "name": game.get("name") or f"place {game['place_id']}",
+                }
+                for game in self.get_watch_games(user_id)
+            ]
+            places = [
+                {
+                    "place_id": int(place["place_id"]),
+                    "name": place.get("name") or f"place {place['place_id']}",
+                }
+                for place in self.get_place_watchers(user_id)
+            ]
+            result.append(
+                {
+                    "user_id": user_id,
+                    "username": row.get("username"),
+                    "first_name": row.get("first_name"),
+                    "last_name": row.get("last_name"),
+                    "first_seen": row.get("first_seen"),
+                    "last_seen": row.get("last_seen"),
+                    "friends": friends,
+                    "watch_games": games,
+                    "place_watchers": places,
+                }
+            )
+        return result
+
+    # ---------- friend list watcher ----------
+
+    def get_friend_count(self, roblox_id):
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT friends FROM friend_counts WHERE roblox_id = ?",
+                (int(roblox_id),),
+            ).fetchone()
+        return int(row["friends"]) if row and row["friends"] is not None else None
+
+    def save_friend_count(self, roblox_id, friends):
+        """Store the new count. Return the old one (None on first save)."""
+        old = self.get_friend_count(roblox_id)
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO friend_counts "
+                "(roblox_id, friends, previous, updated_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (roblox_id) DO UPDATE SET "
+                "friends = excluded.friends, previous = friend_counts.friends, "
+                "updated_at = excluded.updated_at",
+                (int(roblox_id), int(friends), old, now_iso()),
+            )
+        return old
+
+    def friend_count_rows(self, roblox_ids):
+        """{roblox_id: {friends, previous, updated_at}} for a list of ids."""
+        ids = [int(rid) for rid in roblox_ids]
+        if not ids:
+            return {}
+        with self._connect() as con:
+            rows = con.execute("SELECT * FROM friend_counts").fetchall()
+        return {
+            int(row["roblox_id"]): dict(row)
+            for row in rows
+            if int(row["roblox_id"]) in ids
+        }
+
+    # ---------- place update watchers ----------
+
+    def add_place_watcher(self, user_id, place_id, name=None, last_updated=None):
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT 1 FROM place_watchers WHERE user_id = ? AND place_id = ?",
+                (int(user_id), int(place_id)),
+            ).fetchone()
+            if row:
+                return False
+            con.execute(
+                "INSERT INTO place_watchers "
+                "(user_id, place_id, name, last_updated, added_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (int(user_id), int(place_id), name, last_updated, now_iso()),
+            )
+        return True
+
+    def remove_place_watcher(self, user_id, place_id):
+        with self._connect() as con:
+            result = con.execute(
+                "DELETE FROM place_watchers WHERE user_id = ? AND place_id = ?",
+                (int(user_id), int(place_id)),
+            )
+        return result.rowcount > 0
+
+    def get_place_watchers(self, user_id):
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM place_watchers WHERE user_id = ? ORDER BY added_at",
+                (int(user_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def all_place_watchers(self):
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM place_watchers ORDER BY user_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_place_watcher_updated(self, user_id, place_id, updated, name=None):
+        with self._connect() as con:
+            con.execute(
+                "UPDATE place_watchers SET last_updated = ?, "
+                "name = COALESCE(?, name) WHERE user_id = ? AND place_id = ?",
+                (updated, name, int(user_id), int(place_id)),
+            )
+
+    def place_watch_ids(self, user_id):
+        return {int(row["place_id"]) for row in self.get_place_watchers(user_id)}
 
     # ---------- backup ----------
 

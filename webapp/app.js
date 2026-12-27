@@ -28,6 +28,8 @@ const friendsView = el("friends");
 const detailView = el("detail");
 const statsView = el("stats");
 const radarView = el("radar");
+const toolsView = el("tools");
+const adminView = el("admin");
 const friendList = el("friends-list");
 const backBtn = el("back");
 const subtitle = el("subtitle");
@@ -93,6 +95,8 @@ el("retry").addEventListener("click", () => {
   if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
   else if (currentView === "stats") loadStats();
   else if (currentView === "radar") loadRadar();
+  else if (currentView === "tools") loadPlaceWatch();
+  else if (currentView === "admin") loadAdmin();
   else loadFriends();
 });
 
@@ -113,6 +117,8 @@ function closeDetail() {
   friendsView.classList.remove("hidden");
   statsView.classList.add("hidden");
   radarView.classList.add("hidden");
+  toolsView.classList.add("hidden");
+  adminView.classList.add("hidden");
   currentView = "friends";
   backBtn.classList.add("hidden");
   setActiveTab("friends");
@@ -136,6 +142,8 @@ function switchView(view) {
   friendsView.classList.toggle("hidden", view !== "friends");
   statsView.classList.toggle("hidden", view !== "stats");
   radarView.classList.toggle("hidden", view !== "radar");
+  toolsView.classList.toggle("hidden", view !== "tools");
+  adminView.classList.toggle("hidden", view !== "admin");
   setActiveTab(view);
   if (view === "stats") {
     subtitle.textContent = "Activity overview";
@@ -143,6 +151,12 @@ function switchView(view) {
   } else if (view === "radar") {
     subtitle.textContent = "Friends on the same server";
     loadRadar();
+  } else if (view === "tools") {
+    subtitle.textContent = "Tools for servers and invites";
+    loadPlaceWatch();
+  } else if (view === "admin") {
+    subtitle.textContent = "Owner panel";
+    loadAdmin();
   } else {
     subtitle.textContent = "Friends and their statuses";
   }
@@ -339,6 +353,9 @@ function renderFriend(friend) {
   if (friend.long_session) {
     badges.push('<span class="badge long">Long session</span>');
   }
+  if (friend.squad_label) {
+    badges.push('<span class="badge squad">' + escapeHtml(friend.squad_label) + "</span>");
+  }
 
   let gameBlock = "";
   if (friend.status === "in_game" && friend.game) {
@@ -387,7 +404,9 @@ function renderFriend(friend) {
   }
 
   const wearing = (friend.wearing || []).map((item) =>
-    '<li><span class="item-dot">👕</span><span>' + escapeHtml(item.name || ("item " + item.id)) + "</span></li>"
+    '<li><span class="item-dot">👕</span><span>' + escapeHtml(item.name || ("item " + item.id)) +
+      (item.price != null ? ' <b class="price">' + fmt(item.price) + " R$</b>" : "") +
+    "</span></li>"
   ).join("");
 
   const badgeHtml = (friend.badges || []).map((badge) =>
@@ -438,6 +457,39 @@ function renderFriend(friend) {
 
     '<div class="actions">' + actions.join("") + "</div>" +
 
+    '<section class="panel passport">' +
+      '<div class="passport-head">' +
+        '<span class="passport-mark">ROBLOX</span>' +
+        '<span class="muted small">Passport Card</span>' +
+      "</div>" +
+      '<div class="row"><span>Username</span><b>@' + escapeHtml(friend.username) + "</b></div>" +
+      '<div class="row"><span>User ID</span><b>' + fmt(friend.roblox_id) + "</b></div>" +
+      '<div class="row"><span>Account created</span><b>' + escapeHtml(friend.created || "—") + "</b></div>" +
+      '<div class="row"><span>Friends</span><b>' + fmt(friend.friends) + "</b></div>" +
+      '<div class="row"><span>Followers</span><b>' + fmt(friend.followers) + "</b></div>" +
+    "</section>" +
+
+    '<section class="panel">' +
+      "<h3>Avatar Inspector</h3>" +
+      (wearing
+        ? '<div class="inspector" id="inspector"></div>' +
+          '<p class="muted small">Skin cost: ' + fmt(friend.skin_cost) + " R$ · " +
+            fmt(friend.skin_items) + " items</p>"
+        : '<p class="muted small">The item list is not available.</p>') +
+    "</section>" +
+
+    (friend.also_on_server && friend.also_on_server.length
+      ? '<section class="panel">' +
+          "<h3>Also on this server</h3>" +
+          '<ul class="items">' +
+            friend.also_on_server.map((row) =>
+              '<li><span class="item-dot">👥</span><span>' +
+              escapeHtml(row.username) + " · ID " + fmt(row.roblox_id) + "</span></li>"
+            ).join("") +
+          "</ul>" +
+        "</section>"
+      : "") +
+
     '<section class="panel">' +
       "<h3>Profile</h3>" +
       '<div class="row"><span>Account created</span><b>' + escapeHtml(friend.created || "—") + "</b></div>" +
@@ -485,6 +537,10 @@ function renderFriend(friend) {
     shareButton.addEventListener("click", () => shareOrCopy(friend.share_text));
   }
 
+  if (el("inspector") && (friend.wearing || []).length) {
+    paintInspector(friend, 0);
+  }
+
   // Avatar view switcher: full body or headshot.
   const img = el("hero-img");
   if (img) {
@@ -509,6 +565,8 @@ async function loadFriend(id) {
   friendsView.classList.add("hidden");
   statsView.classList.add("hidden");
   radarView.classList.add("hidden");
+  toolsView.classList.add("hidden");
+  adminView.classList.add("hidden");
   detailView.classList.remove("hidden");
   backBtn.classList.remove("hidden");
   subtitle.textContent = "Player card";
@@ -522,6 +580,28 @@ async function loadFriend(id) {
     el("detail-body").innerHTML = "";
     showError("Could not load the profile: " + err.message);
   }
+}
+
+function paintInspector(friend, index) {
+  const items = friend.wearing || [];
+  const box = el("inspector");
+  if (!box || !items.length) return;
+  const at = ((index % items.length) + items.length) % items.length;
+  const item = items[at];
+  box.innerHTML =
+    '<button class="chip inspector-arrow" type="button" data-step="-1" aria-label="Previous item">‹</button>' +
+    '<div class="inspector-body">' +
+      "<b>" + escapeHtml(item.name || "item " + item.id) + "</b>" +
+      '<div class="muted small">Asset ID ' + fmt(item.id) +
+        " · " + (item.price != null ? fmt(item.price) + " R$" : "price unknown") + "</div>" +
+      '<div class="muted small">' + fmt(at + 1) + " of " + fmt(items.length) + "</div>" +
+    "</div>" +
+    '<button class="chip inspector-arrow" type="button" data-step="1" aria-label="Next item">›</button>';
+  box.querySelectorAll(".inspector-arrow").forEach((button) => {
+    button.addEventListener("click", () => {
+      paintInspector(friend, at + Number(button.dataset.step));
+    });
+  });
 }
 
 function shareOrCopy(text) {
@@ -799,6 +879,305 @@ async function loadStats() {
   }
 }
 
-loadFriends().then(() => {
-  if (startId) openDetail(startId);
+/* ---------- Tools: server finder, invite card, watchers ---------- */
+
+let shareName = "";
+
+function serverCard(item) {
+  const players =
+    fmt(item.playing) + (item.max_players ? " / " + fmt(item.max_players) : "") + " players";
+  const ping = item.ping != null ? " · ping " + fmt(item.ping) + " ms" : "";
+  const fps = item.fps != null ? " · " + fmt(item.fps) + " fps" : "";
+  const join = item.web_join_url
+    ? '<a class="btn primary" href="' + escapeHtml(item.web_join_url) +
+        '" target="_blank" rel="noopener">Join Server</a>'
+    : "";
+  const share = item.web_join_url
+    ? '<button class="btn ghost share" type="button" data-share="' +
+        escapeHtml("🎮 " + (shareName || "Roblox") + " server\nJoin: " + item.web_join_url) +
+        '">Share</button>'
+    : "";
+  return (
+    '<div class="radar-card">' +
+      '<div class="muted small">' + players + ping + fps + "</div>" +
+      slotBadge(item) +
+      (item.id ? '<div class="muted small server-id">Server: ' + escapeHtml(item.id) + "</div>" : "") +
+      '<div class="actions">' + join + share + "</div>" +
+    "</div>"
+  );
+}
+
+async function loadServers() {
+  const place = (el("finder-place").value || "").trim();
+  const sort = el("finder-sort").value || "asc";
+  if (!place) {
+    el("finder-body").innerHTML = '<p class="muted small">Enter a place ID first.</p>';
+    return;
+  }
+  el("finder-body").innerHTML = '<p class="muted small">Loading servers...</p>';
+  try {
+    const data = await fetchJson(
+      apiUrl("/api/servers", { place_id: place, sort: sort })
+    );
+    shareName = data.name || "";
+    const rows = (data.servers || []).map(serverCard).join("");
+    el("finder-body").innerHTML =
+      '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
+      " · " + fmt((data.servers || []).length) + " servers</p>" +
+      (rows || '<p class="muted small">No public servers. Try another place ID.</p>');
+    el("finder-body").querySelectorAll(".share").forEach((button) => {
+      button.addEventListener("click", () => shareOrCopy(button.dataset.share || ""));
+    });
+  } catch (err) {
+    el("finder-body").innerHTML = "";
+    showError("Could not load servers: " + err.message);
+  }
+}
+
+async function makeInvite() {
+  const text = (el("invite-place").value || "").trim();
+  const instance = (el("invite-instance").value || "").trim();
+  if (!text) {
+    el("invite-body").innerHTML = '<p class="muted small">Enter a place ID or a Roblox link.</p>';
+    return;
+  }
+  try {
+    const data = await fetchJson("/api/invite", {
+      method: "POST",
+      body: { place_id: text, link: text, game_instance_id: instance },
+    });
+    el("invite-body").innerHTML =
+      '<div class="radar-card" data-share="' + escapeHtml(data.share_text || "") + '">' +
+        "<h3>" + escapeHtml(data.name || "Roblox") + "</h3>" +
+        '<div class="muted small server-id">' + escapeHtml(data.join_url || "") + "</div>" +
+        '<div class="actions">' +
+          '<button class="btn primary" type="button" id="invite-share">Share to Telegram</button>' +
+          (data.web_join_url
+            ? '<a class="btn ghost" href="' + escapeHtml(data.web_join_url) + '" target="_blank" rel="noopener">Join</a>'
+            : "") +
+        "</div>" +
+      "</div>";
+    const button = el("invite-share");
+    if (button) {
+      button.addEventListener("click", () => shareOrCopy(data.share_text || ""));
+    }
+  } catch (err) {
+    el("invite-body").innerHTML = "";
+    showError("Could not make the invite: " + err.message);
+  }
+}
+
+function renderPlaceWatch(data) {
+  const places = data.places || [];
+  const rows = places.map((item) =>
+    '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
+    '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
+    '">Remove</button></div>'
+  ).join("");
+  el("watch-body").innerHTML =
+    rows || '<p class="muted small">No watched places yet.</p>';
+  el("watch-body").querySelectorAll(".unwatch").forEach((button) => {
+    button.addEventListener("click", () => savePlaceWatch(button.dataset.place, true));
+  });
+}
+
+async function loadPlaceWatch() {
+  if (!userId && !initData) return;
+  try {
+    renderPlaceWatch(await fetchJson(apiUrl("/api/place-watch")));
+  } catch (err) {
+    el("watch-body").innerHTML = "";
+    showError("Could not load the watched places: " + err.message);
+  }
+}
+
+async function savePlaceWatch(place, remove) {
+  try {
+    const data = await fetchJson("/api/place-watch", {
+      method: "POST",
+      body: { place_id: place, remove: !!remove },
+    });
+    renderPlaceWatch(data);
+  } catch (err) {
+    showError("Could not save the place: " + err.message);
+  }
+}
+
+el("finder-go").addEventListener("click", loadServers);
+el("invite-go").addEventListener("click", makeInvite);
+el("watch-go").addEventListener("click", () => {
+  const place = (el("watch-place").value || "").trim();
+  if (!place) {
+    showError("Enter a place ID first.");
+    return;
+  }
+  savePlaceWatch(place, false);
+});
+
+async function loadFriendWatch() {
+  el("friend-watch-body").innerHTML =
+    '<p class="muted small">Loading friend counts...</p>';
+  try {
+    const data = await fetchJson(apiUrl("/api/friend-watch"));
+    const rows = (data.friends || []).map((row) => {
+      let mark = "";
+      if (row.change > 0) mark = " (+" + fmt(row.change) + ")";
+      else if (row.change < 0) mark = " (−" + fmt(Math.abs(row.change)) + ")";
+      return (
+        '<div class="row"><span>' + escapeHtml(row.username) +
+        "</span><b>" + (row.friends != null ? fmt(row.friends) + mark : "—") + "</b></div>"
+      );
+    }).join("");
+    el("friend-watch-body").innerHTML =
+      rows || '<p class="muted small">No friends yet.</p>';
+  } catch (err) {
+    el("friend-watch-body").innerHTML = "";
+    showError("Could not load friend counts: " + err.message);
+  }
+}
+
+el("friend-watch-go").addEventListener("click", loadFriendWatch);
+
+/* ---------- Admin: owner only ---------- */
+
+function renderAdmin(data) {
+  const stats = data.stats || {};
+  const summary =
+    '<div class="stats">' +
+      '<div class="stat"><b>' + fmt(stats.users) + "</b><span>users</span></div>" +
+      '<div class="stat"><b>' + fmt(stats.friends) + "</b><span>friends</span></div>" +
+      '<div class="stat"><b>' + fmt(stats.tracked_targets) + "</b><span>tracked targets</span></div>" +
+    "</div>";
+  const cards = (data.users || []).map((user) => {
+    const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
+    const label = (name || "No name") + (user.username ? " @" + user.username : "");
+    const friends = (user.friends || [])
+      .map((row) =>
+        '<li><span class="item-dot">👤</span><span>' + escapeHtml(row.username) +
+        " · ID " + fmt(row.roblox_id) + "</span></li>"
+      )
+      .join("");
+    const games = (user.watch_games || [])
+      .concat(user.place_watchers || [])
+      .map((row) =>
+        '<li><span class="item-dot">🎮</span><span>' + escapeHtml(row.name) +
+        " · ID " + fmt(row.place_id) + "</span></li>"
+      )
+      .join("");
+    return (
+      '<section class="panel admin-user">' +
+        "<h3>" + escapeHtml(label) + "</h3>" +
+        '<div class="row"><span>Telegram ID</span><b>' + fmt(user.user_id) + "</b></div>" +
+        '<div class="row"><span>First seen</span><b>' + escapeHtml(user.first_seen || "—") + "</b></div>" +
+        '<div class="row"><span>Last active</span><b>' + escapeHtml(user.last_seen || "—") + "</b></div>" +
+        (friends ? '<ul class="items">' + friends + "</ul>" : '<p class="muted small">No friends.</p>') +
+        (games ? '<ul class="items">' + games + "</ul>" : "") +
+      "</section>"
+    );
+  }).join("");
+  el("admin-body").innerHTML =
+    summary + (cards || '<p class="muted small">No users yet.</p>');
+}
+
+async function loadAdmin() {
+  el("admin-body").innerHTML = '<p class="muted small">Loading users...</p>';
+  try {
+    renderAdmin(await fetchJson(apiUrl("/api/admin")));
+  } catch (err) {
+    el("admin-body").innerHTML = "";
+    showError("Could not load the admin panel: " + err.message);
+  }
+}
+
+el("admin-reload").addEventListener("click", loadAdmin);
+
+async function loadMe() {
+  try {
+    const me = await fetchJson(apiUrl("/api/me"));
+    if (me.is_admin) el("tab-admin").classList.remove("hidden");
+  } catch (err) {
+    // The Admin tab stays hidden.
+  }
+}
+
+/* ---------- light snow, off by default ---------- */
+
+const snowCanvas = el("snow");
+const snowToggle = el("snow-toggle");
+let snowOn = localStorage.getItem("rf-snow") === "on";
+let snowFlakes = [];
+let snowFrame = null;
+
+function snowSize() {
+  const ratio = window.devicePixelRatio || 1;
+  snowCanvas.width = Math.floor(window.innerWidth * ratio);
+  snowCanvas.height = Math.floor(window.innerHeight * ratio);
+  const ctx = snowCanvas.getContext("2d");
+  if (ctx) ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+
+function snowStart() {
+  snowSize();
+  snowFlakes = [];
+  for (let i = 0; i < 40; i += 1) {
+    snowFlakes.push({
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: 0.8 + Math.random() * 1.8,
+      speed: 8 + Math.random() * 20,
+      drift: (Math.random() - 0.5) * 10,
+    });
+  }
+  let last = performance.now();
+  const step = (now) => {
+    const ctx = snowCanvas.getContext("2d");
+    if (!ctx) return;
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.fillStyle = "rgba(255, 255, 255, .75)";
+    snowFlakes.forEach((flake) => {
+      flake.y += flake.speed * dt;
+      flake.x += flake.drift * dt;
+      if (flake.y > window.innerHeight + 4) {
+        flake.y = -4;
+        flake.x = Math.random() * window.innerWidth;
+      }
+      if (flake.x < -4) flake.x = window.innerWidth;
+      if (flake.x > window.innerWidth + 4) flake.x = 0;
+      ctx.beginPath();
+      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    snowFrame = requestAnimationFrame(step);
+  };
+  snowFrame = requestAnimationFrame(step);
+}
+
+function snowStop() {
+  if (snowFrame) cancelAnimationFrame(snowFrame);
+  snowFrame = null;
+  const ctx = snowCanvas.getContext("2d");
+  if (ctx) ctx.clearRect(0, 0, snowCanvas.width, snowCanvas.height);
+}
+
+function applySnow(on) {
+  snowOn = !!on;
+  localStorage.setItem("rf-snow", snowOn ? "on" : "off");
+  snowToggle.textContent = snowOn ? "Snow: On" : "Snow: Off";
+  snowCanvas.classList.toggle("hidden", !snowOn);
+  if (snowOn) snowStart();
+  else snowStop();
+}
+
+snowToggle.addEventListener("click", () => applySnow(!snowOn));
+window.addEventListener("resize", () => {
+  if (snowOn) snowSize();
+});
+applySnow(snowOn);
+
+loadMe().then(() => {
+  loadFriends().then(() => {
+    if (startId) openDetail(startId);
+  });
 });
