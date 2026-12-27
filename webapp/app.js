@@ -9,6 +9,422 @@ if (tg) {
   if (tg.setBackgroundColor) tg.setBackgroundColor("#08080d");
 }
 
+/* ---------- EN / RU dictionary ---------- */
+
+const I18N = {
+  en: {
+    subtitle: "Friends and their statuses",
+    tab_friends: "Friends",
+    tab_activity: "Activity",
+    tab_radar: "Radar",
+    tab_tools: "Tools",
+    tab_admin: "Admin",
+    search: "🔍 Search friends",
+    filter_all: "All",
+    filter_online: "Online",
+    filter_in_game: "In game",
+    filter_squad: "Squads",
+    filter_squads: "Squads",
+    filter_switches: "Switches",
+    friends_empty: "No friends yet. Add a friend in the bot.",
+    radar_hint: "Friends on the same server",
+    radar_loading: "Looking for shared servers...",
+    stats_scope: "Last 24 hours",
+    share_invite: "Share invite",
+    stats_loading: "Loading activity...",
+    finder_title: "Server Finder",
+    finder_desc: "Search public servers of a place. Asc shows the emptiest servers, Desc the fullest.",
+    place_id: "Place ID",
+    finder_asc: "Emptiest",
+    finder_desc_sort: "Fullest",
+    finder_go: "Find servers",
+    finder_hint: "Enter a place ID to list servers.",
+    invite_title: "Invite Card",
+    invite_desc: "Make a join link and a ready message to forward.",
+    place_or_link: "Place ID or Roblox link",
+    server_id_optional: "Server ID (optional)",
+    invite_go: "Generate",
+    friend_watch_title: "Friend List Watcher",
+    friend_watch_desc: "The bot compares friend counts of tracked players every 30 minutes.",
+    friend_watch_go: "Show friend counts",
+    friend_watch_hint: "Press the button to load the list.",
+    place_watch_title: "Place Update Watcher",
+    place_watch_desc: "Get a push when the game itself updates, and when a friend joins it.",
+    place_watch_go: "Watch place",
+    place_watch_hint: "No watched places yet.",
+    admin_scope: "Owner panel",
+    admin_loading: "Loading users...",
+    retry: "🔄 Retry",
+    refresh: "Refresh",
+    back: "Back",
+
+    subtitle_friends: "Friends and their statuses",
+    subtitle_activity: "Activity overview",
+    subtitle_radar: "Friends on the same server",
+    subtitle_tools: "Tools for servers and invites",
+    subtitle_admin: "Owner panel",
+    subtitle_detail: "Player card",
+    no_user: "No user_id. Open the Mini App from the bot.",
+    load_list_fail: "Could not load the list: ",
+    load_profile_fail: "Could not load the profile: ",
+    server_unreachable: "the Mini App server is not reachable. Check that the bot runs.",
+    bad_answer: "the server sent a bad answer (code {code}).",
+    server_error: "server error {code}",
+    loading: "Loading...",
+    nothing_found: "Nothing found. Change the search or the filter.",
+    showing: "Showing {shown} of {total}",
+    join: "Join",
+    players: "players",
+    estimate: "estimate",
+    est_short: "est.",
+    long_session: "Long session",
+    long_session_title: "Estimated from status checks",
+    full: "Full",
+    low_slot: "Low slot",
+
+    status_online: "Online",
+    status_in_game: "In game",
+    status_offline: "Offline",
+    status_studio: "Roblox Studio",
+    status_hidden: "Status hidden",
+    status_unknown: "Status unknown",
+
+    loading_profile: "Loading profile...",
+    full_body: "Full body",
+    headshot: "Headshot",
+    server_full: "Server may be full",
+    playing_now: "Playing now",
+    session_time: "Session time",
+    join_friend_game: "🎮 Join friend's game",
+    server_slots: "Server slots: {slot} (estimate)",
+    open_profile: "Open Roblox profile",
+    game_page: "Game page",
+    invite_party: "Invite to party / Share server",
+    friends: "friends",
+    followers: "followers",
+    following: "following",
+    passport: "Passport Card",
+    passport_mark: "ROBLOX",
+    username: "Username",
+    user_id: "User ID",
+    account_created: "Account created",
+    account_age: "Account age",
+    days: "days",
+    total_outfit: "Total outfit cost",
+    share_passport: "Share Passport",
+    avatar_inspector: "Avatar Inspector",
+    skin_cost: "Skin cost: {cost} R$ · {items} items",
+    item_unavailable: "The item list is not available.",
+    previous_item: "Previous item",
+    next_item: "Next item",
+    asset_id: "Asset ID {id}",
+    price_unknown: "price unknown",
+    price_free: "Free",
+    item_of: "{at} of {total}",
+    also_on_server: "Also on this server",
+    profile: "Profile",
+    ban: "Ban",
+    yes: "yes",
+    no: "no",
+    play_24h: "In game (24 h)",
+    sessions_today: "Game sessions today",
+    on_avatar_now: "On the avatar now",
+    recent_badges: "Recent badges",
+    no_badges: "No badges yet.",
+    history: "History (24 hours)",
+    no_events: "No events yet.",
+    now: "now",
+    joined: "joined",
+    copied: "Copied. Paste it in a chat.",
+    copy_failed: "Copy failed.",
+    nothing_share: "Nothing to share yet.",
+    copy_unavailable: "Copy is not available here.",
+    share_server: "Share server",
+    join_game: "Join Game",
+
+    same_server: "Same server",
+    none_shared: "No friends share a server right now.",
+    same_game: "Same game",
+    none_same_game: "No two friends are in the same game now.",
+    radar_fail: "Could not load the radar: ",
+    friends_count: "{count} friends",
+
+    load_activity_fail: "Could not load the activity: ",
+    play_time: "play time",
+    active_friends: "active friends",
+    sessions: "sessions",
+    top_games: "Top games",
+    no_games: "No games tracked yet today.",
+    most_active: "Most active friends",
+    nobody_played: "Nobody played today yet.",
+    timeline: "Timeline",
+    no_sessions: "No sessions in the last 24 hours.",
+    active_hours: "Active hours (14 days)",
+    no_activity: "No activity in the last 14 days.",
+    peak_hour: "Peak hour: {hour}",
+    play_streaks: "Play streaks",
+    no_streaks: "No streaks yet.",
+    squads_one_server: "Squads on one server",
+    no_squad: "No squad right now. A squad is 2+ friends on one server.",
+    switches: "{count} switches",
+    game_switches: "Game switches (24 h)",
+    no_switches: "No game switches in the last 24 hours.",
+
+    enter_place: "Enter a place ID first.",
+    enter_place_link: "Enter a place ID or a Roblox link.",
+    loading_servers: "Loading servers...",
+    servers: "{count} servers",
+    no_servers: "No public servers. Try another place ID.",
+    load_servers_fail: "Could not load servers: ",
+    invite_fail: "Could not make the invite: ",
+    share_telegram: "Share to Telegram",
+    join: "Join",
+    no_watched: "No watched places yet.",
+    remove: "Remove",
+    load_watch_fail: "Could not load the watched places: ",
+    save_place_fail: "Could not save the place: ",
+    loading_counts: "Loading friend counts...",
+    no_friends: "No friends yet.",
+    load_counts_fail: "Could not load friend counts: ",
+
+    users: "users",
+    tracked_targets: "tracked targets",
+    no_name: "No name",
+    telegram_id: "Telegram ID",
+    first_seen: "First seen",
+    last_active: "Last active",
+    no_friends_user: "No friends.",
+    no_users: "No users yet.",
+    admin_fail: "Could not load the admin panel: ",
+    loading_users: "Loading users...",
+  },
+  ru: {
+    subtitle: "Друзья и их статусы",
+    tab_friends: "Друзья",
+    tab_activity: "Активность",
+    tab_radar: "Радар",
+    tab_tools: "Инструменты",
+    tab_admin: "Админ",
+    search: "🔍 Поиск друзей",
+    filter_all: "Все",
+    filter_online: "Онлайн",
+    filter_in_game: "В игре",
+    filter_squad: "Отряды",
+    filter_squads: "Отряды",
+    filter_switches: "Переходы",
+    friends_empty: "Друзей пока нет. Добавьте друга в боте.",
+    radar_hint: "Друзья на одном сервере",
+    radar_loading: "Ищу общие серверы...",
+    stats_scope: "Последние 24 часа",
+    share_invite: "Поделиться приглашением",
+    stats_loading: "Загружаю активность...",
+    finder_title: "Поиск серверов",
+    finder_desc: "Публичные серверы места. «Свободные» показывает пустые, «Полные» — заполненные.",
+    place_id: "ID места",
+    finder_asc: "Свободные",
+    finder_desc_sort: "Полные",
+    finder_go: "Найти серверы",
+    finder_hint: "Введите ID места, чтобы увидеть серверы.",
+    invite_title: "Карточка приглашения",
+    invite_desc: "Создайте ссылку входа и готовое сообщение для пересылки.",
+    place_or_link: "ID места или ссылка Roblox",
+    server_id_optional: "ID сервера (необязательно)",
+    invite_go: "Создать",
+    friend_watch_title: "Наблюдение за друзьями",
+    friend_watch_desc: "Бот сверяет число друзей отслеживаемых игроков каждые 30 минут.",
+    friend_watch_go: "Показать число друзей",
+    friend_watch_hint: "Нажмите кнопку, чтобы загрузить список.",
+    place_watch_title: "Наблюдение за обновлениями",
+    place_watch_desc: "Уведомление, когда игра обновилась или друг зашёл в неё.",
+    place_watch_go: "Следить за местом",
+    place_watch_hint: "Пока нет отслеживаемых мест.",
+    admin_scope: "Панель владельца",
+    admin_loading: "Загружаю пользователей...",
+    retry: "🔄 Повторить",
+    refresh: "Обновить",
+    back: "Назад",
+
+    subtitle_friends: "Друзья и их статусы",
+    subtitle_activity: "Обзор активности",
+    subtitle_radar: "Друзья на одном сервере",
+    subtitle_tools: "Инструменты серверов и приглашений",
+    subtitle_admin: "Панель владельца",
+    subtitle_detail: "Карточка игрока",
+    no_user: "Нет user_id. Откройте Mini App из бота.",
+    load_list_fail: "Не удалось загрузить список: ",
+    load_profile_fail: "Не удалось загрузить профиль: ",
+    server_unreachable: "сервер Mini App недоступен. Проверьте, что бот запущен.",
+    bad_answer: "сервер вернул плохой ответ (код {code}).",
+    server_error: "ошибка сервера {code}",
+    loading: "Загрузка...",
+    nothing_found: "Ничего не найдено. Измените поиск или фильтр.",
+    showing: "Показано {shown} из {total}",
+    join: "Войти",
+    players: "игроков",
+    estimate: "оценка",
+    est_short: "оценка",
+    long_session: "Долгая сессия",
+    long_session_title: "Оценка по проверкам статуса",
+    full: "Полный",
+    low_slot: "Мало мест",
+
+    status_online: "В сети",
+    status_in_game: "В игре",
+    status_offline: "Не в сети",
+    status_studio: "Roblox Studio",
+    status_hidden: "Статус скрыт",
+    status_unknown: "Статус неизвестен",
+
+    loading_profile: "Загружаю профиль...",
+    full_body: "В полный рост",
+    headshot: "Портрет",
+    server_full: "Сервер может быть полным",
+    playing_now: "Сейчас играет",
+    session_time: "Время сессии",
+    join_friend_game: "🎮 Войти в игру друга",
+    server_slots: "Места на сервере: {slot} (оценка)",
+    open_profile: "Открыть профиль Roblox",
+    game_page: "Страница игры",
+    invite_party: "Пригласить в отряд / Поделиться сервером",
+    friends: "друзей",
+    followers: "подписчиков",
+    following: "подписок",
+    passport: "Паспорт",
+    passport_mark: "ROBLOX",
+    username: "Ник",
+    user_id: "ID пользователя",
+    account_created: "Аккаунт создан",
+    account_age: "Возраст аккаунта",
+    days: "дней",
+    total_outfit: "Общая цена образа",
+    share_passport: "Поделиться паспортом",
+    avatar_inspector: "Разбор аватара",
+    skin_cost: "Цена образа: {cost} R$ · предметов: {items}",
+    item_unavailable: "Список предметов недоступен.",
+    previous_item: "Предыдущий предмет",
+    next_item: "Следующий предмет",
+    asset_id: "ID предмета {id}",
+    price_unknown: "цена неизвестна",
+    price_free: "Бесплатно",
+    item_of: "{at} из {total}",
+    also_on_server: "Тоже на этом сервере",
+    profile: "Профиль",
+    ban: "Бан",
+    yes: "да",
+    no: "нет",
+    play_24h: "В игре (24 ч)",
+    sessions_today: "Игровые сессии сегодня",
+    on_avatar_now: "Сейчас на аватаре",
+    recent_badges: "Последние значки",
+    no_badges: "Значков пока нет.",
+    history: "История (24 часа)",
+    no_events: "Событий пока нет.",
+    now: "сейчас",
+    joined: "зашёл в",
+    copied: "Скопировано. Вставьте в чат.",
+    copy_failed: "Не удалось скопировать.",
+    nothing_share: "Пока нечем поделиться.",
+    copy_unavailable: "Копирование здесь недоступно.",
+    share_server: "Поделиться сервером",
+    join_game: "Войти в игру",
+
+    same_server: "Один сервер",
+    none_shared: "Сейчас никто из друзей не на одном сервере.",
+    same_game: "Одна игра",
+    none_same_game: "Сейчас нет двух друзей в одной игре.",
+    radar_fail: "Не удалось загрузить радар: ",
+    friends_count: "{count} друзей",
+
+    load_activity_fail: "Не удалось загрузить активность: ",
+    play_time: "время в игре",
+    active_friends: "активных друзей",
+    sessions: "сессий",
+    top_games: "Топ игр",
+    no_games: "Сегодня игр пока нет.",
+    most_active: "Самые активные",
+    nobody_played: "Сегодня ещё никто не играл.",
+    timeline: "Лента",
+    no_sessions: "Нет сессий за последние 24 часа.",
+    active_hours: "Активные часы (14 дней)",
+    no_activity: "Нет активности за 14 дней.",
+    peak_hour: "Пиковый час: {hour}",
+    play_streaks: "Серии дней",
+    no_streaks: "Серий пока нет.",
+    squads_one_server: "Отряды на одном сервере",
+    no_squad: "Отряда сейчас нет. Отряд — это 2+ друга на одном сервере.",
+    switches: "переходов: {count}",
+    game_switches: "Переходы между играми (24 ч)",
+    no_switches: "Нет переходов за последние 24 часа.",
+
+    enter_place: "Сначала введите ID места.",
+    enter_place_link: "Введите ID места или ссылку Roblox.",
+    loading_servers: "Загружаю серверы...",
+    servers: "серверов: {count}",
+    no_servers: "Публичных серверов нет. Проверьте ID места.",
+    load_servers_fail: "Не удалось загрузить серверы: ",
+    invite_fail: "Не удалось создать приглашение: ",
+    share_telegram: "В Telegram",
+    join: "Войти",
+    no_watched: "Пока нет отслеживаемых мест.",
+    remove: "Убрать",
+    load_watch_fail: "Не удалось загрузить места: ",
+    save_place_fail: "Не удалось сохранить место: ",
+    loading_counts: "Загружаю число друзей...",
+    no_friends: "Друзей пока нет.",
+    load_counts_fail: "Не удалось загрузить число друзей: ",
+
+    users: "пользователей",
+    tracked_targets: "отслеживаемых целей",
+    no_name: "Без имени",
+    telegram_id: "Telegram ID",
+    first_seen: "Первый вход",
+    last_active: "Последняя активность",
+    no_friends_user: "Друзей нет.",
+    no_users: "Пользователей пока нет.",
+    admin_fail: "Не удалось загрузить админку: ",
+    loading_users: "Загружаю пользователей...",
+  },
+};
+
+let lang = localStorage.getItem("rf-lang") === "ru" ? "ru" : "en";
+
+const STATUS_KEYS = {
+  Online: "status_online",
+  "In game": "status_in_game",
+  Offline: "status_offline",
+  "Roblox Studio": "status_studio",
+  "Status hidden": "status_hidden",
+  "Status unknown": "status_unknown",
+};
+
+// Numbers use commas: 1,234.
+const fmt = (value) =>
+  value === null || value === undefined
+    ? "—"
+    : Number(value).toLocaleString("en-US");
+
+function t(key, params) {
+  const table = I18N[lang] || I18N.en;
+  let text = table[key] != null ? table[key] : (I18N.en[key] != null ? I18N.en[key] : key);
+  if (params) {
+    Object.keys(params).forEach((name) => {
+      text = text.replace(new RegExp("\\{" + name + "\\}", "g"), String(params[name]));
+    });
+  }
+  return text;
+}
+
+function statusText(label) {
+  if (!label) return t("status_unknown");
+  return STATUS_KEYS[label] ? t(STATUS_KEYS[label]) : label;
+}
+
+function slotText(hint) {
+  if (hint === "Full") return t("full");
+  if (hint === "Low slot") return t("low_slot");
+  return hint || "";
+}
+
 const params = new URLSearchParams(location.search);
 const startId = params.get("roblox_id");
 const initData = (tg && tg.initData) || params.get("initData") || "";
@@ -17,6 +433,10 @@ let userId = params.get("user_id") || (tg && tg.initDataUnsafe && tg.initDataUns
   : "");
 let currentId = null;
 let allFriends = [];
+let lastFriend = null;
+let lastRadar = null;
+let lastAdmin = null;
+let lastFriendWatch = null;
 let filterMode = "all";
 let searchText = "";
 let currentView = "friends";
@@ -33,12 +453,6 @@ const adminView = el("admin");
 const friendList = el("friends-list");
 const backBtn = el("back");
 const subtitle = el("subtitle");
-
-// Numbers use commas: 1,234.
-const fmt = (value) =>
-  value === null || value === undefined
-    ? "—"
-    : Number(value).toLocaleString("en-US");
 
 function showError(text) {
   el("error-text").textContent = text;
@@ -76,7 +490,7 @@ async function fetchJson(url, options) {
       body: settings.body ? JSON.stringify(settings.body) : undefined,
     });
   } catch (err) {
-    throw new Error("the Mini App server is not reachable. Check that the bot runs.");
+    throw new Error(t("server_unreachable"));
   }
 
   const text = await res.text();
@@ -84,10 +498,10 @@ async function fetchJson(url, options) {
   try {
     data = JSON.parse(text);
   } catch (err) {
-    throw new Error("the server sent a bad answer (code " + res.status + ").");
+    throw new Error(t("bad_answer", { code: res.status }));
   }
 
-  if (!res.ok) throw new Error(data.error || "server error " + res.status);
+  if (!res.ok) throw new Error(data.error || t("server_error", { code: res.status }));
   return data;
 }
 
@@ -122,7 +536,7 @@ function closeDetail() {
   currentView = "friends";
   backBtn.classList.add("hidden");
   setActiveTab("friends");
-  subtitle.textContent = "Friends and their statuses";
+  subtitle.textContent = t("subtitle_friends");
 }
 
 backBtn.addEventListener("click", closeDetail);
@@ -146,19 +560,19 @@ function switchView(view) {
   adminView.classList.toggle("hidden", view !== "admin");
   setActiveTab(view);
   if (view === "stats") {
-    subtitle.textContent = "Activity overview";
+    subtitle.textContent = t("subtitle_activity");
     loadStats();
   } else if (view === "radar") {
-    subtitle.textContent = "Friends on the same server";
+    subtitle.textContent = t("subtitle_radar");
     loadRadar();
   } else if (view === "tools") {
-    subtitle.textContent = "Tools for servers and invites";
+    subtitle.textContent = t("subtitle_tools");
     loadPlaceWatch();
   } else if (view === "admin") {
-    subtitle.textContent = "Owner panel";
+    subtitle.textContent = t("subtitle_admin");
     loadAdmin();
   } else {
-    subtitle.textContent = "Friends and their statuses";
+    subtitle.textContent = t("subtitle_friends");
   }
 }
 
@@ -207,8 +621,8 @@ function dotClass(status) {
 function gameLine(friend) {
   if (friend.status !== "in_game" || !friend.game) return "";
   const parts = [friend.game];
-  if (friend.playing != null) parts.push(fmt(friend.playing) + " players");
-  if (friend.session_duration) parts.push(friend.session_duration + " (est.)");
+  if (friend.playing != null) parts.push(fmt(friend.playing) + " " + t("players"));
+  if (friend.session_duration) parts.push(friend.session_duration + " (" + t("est_short") + ")");
   return parts.join(" · ");
 }
 
@@ -234,12 +648,10 @@ function renderList() {
   friendList.innerHTML = "";
   const total = allFriends.length;
   el("count").textContent = total
-    ? "Showing " + fmt(list.length) + " of " + fmt(total)
+    ? t("showing", { shown: fmt(list.length), total: fmt(total) })
     : "";
   el("friends-empty").classList.toggle("hidden", list.length > 0);
-  el("friends-empty").textContent = total
-    ? "Nothing found. Change the search or the filter."
-    : "No friends yet. Add a friend in the bot.";
+  el("friends-empty").textContent = total ? t("nothing_found") : t("friends_empty");
 
   list.forEach((friend) => {
     const card = document.createElement("article");
@@ -261,21 +673,21 @@ function renderList() {
     if (gameText) gameNode.textContent = gameText;
     else gameNode.remove();
     card.querySelector(".badge").appendChild(
-      document.createTextNode(friend.status_label)
+      document.createTextNode(" " + statusText(friend.status_label))
     );
 
     const tags = card.querySelector(".card-tags");
     if (friend.squad_label) {
       const squad = document.createElement("span");
       squad.className = "badge squad";
-      squad.textContent = friend.squad_label;
+      squad.textContent = "SQUAD x" + fmt(friend.squad_size || 1);
       tags.appendChild(squad);
     }
     if (friend.long_session) {
       const long = document.createElement("span");
       long.className = "badge long";
-      long.textContent = "Long session";
-      long.title = "Estimated from status checks";
+      long.textContent = t("long_session");
+      long.title = t("long_session_title");
       tags.appendChild(long);
     }
     if (!tags.children.length) tags.remove();
@@ -284,14 +696,14 @@ function renderList() {
       const join = document.createElement("a");
       join.className = "join-chip";
       join.href = friend.join_url;
-      join.textContent = "Join";
+      join.textContent = t("join");
       join.addEventListener("click", (event) => event.stopPropagation());
       card.querySelector(".card-side").appendChild(join);
     }
     if (friend.slot_hint) {
       const slot = document.createElement("span");
       slot.className = "slot-hint" + (friend.slot_hint === "Full" ? " full" : "");
-      slot.textContent = friend.slot_hint;
+      slot.textContent = slotText(friend.slot_hint);
       card.querySelector(".card-side").appendChild(slot);
     }
 
@@ -302,11 +714,11 @@ function renderList() {
 
 async function loadFriends() {
   clearError();
-  friendList.innerHTML = '<p class="muted small">Loading...</p>';
+  friendList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
   if (!userId) {
     friendList.innerHTML = "";
     el("friends-empty").classList.remove("hidden");
-    showError("No user_id. Open the Mini App from the bot.");
+    showError(t("no_user"));
     return;
   }
 
@@ -316,7 +728,7 @@ async function loadFriends() {
     renderList();
   } catch (err) {
     friendList.innerHTML = "";
-    showError("Could not load the list: " + err.message);
+    showError(t("load_list_fail") + err.message);
   }
 }
 
@@ -331,45 +743,58 @@ function avatarBlock(friend) {
         escapeHtml(startHead ? head : full) + '" />' +
       (full && head
         ? '<div class="avatar-toggle">' +
-            '<button type="button" class="chip toggle' + (startHead ? "" : " active") + '" data-kind="full">Full body</button>' +
-            '<button type="button" class="chip toggle' + (startHead ? " active" : "") + '" data-kind="head">Headshot</button>' +
+            '<button type="button" class="chip toggle' + (startHead ? "" : " active") + '" data-kind="full">' + t("full_body") + '</button>' +
+            '<button type="button" class="chip toggle' + (startHead ? " active" : "") + '" data-kind="head">' + t("headshot") + '</button>' +
           "</div>"
         : "") +
     "</div>"
   );
 }
 
+function accountAge(created) {
+  if (!created) return null;
+  const time = Date.parse(created + "T00:00:00Z");
+  if (isNaN(time)) return null;
+  return Math.max(0, Math.floor((Date.now() - time) / 86400000));
+}
+
+function priceLabel(item) {
+  if (item.price === 0) return t("price_free");
+  if (item.price != null) return fmt(item.price) + " R$";
+  return t("price_unknown");
+}
+
 function renderFriend(friend) {
   const badges = [
-    '<span class="badge"><span class="dot ' + dotClass(friend.status) + '"></span>' +
-      escapeHtml(friend.status_label) + "</span>",
+    '<span class="badge"><span class="dot ' + dotClass(friend.status) + '"></span> ' +
+      escapeHtml(statusText(friend.status_label)) + "</span>",
   ];
   if (friend.server_full) {
-    badges.push('<span class="badge full">Server may be full</span>');
+    badges.push('<span class="badge full">' + t("server_full") + "</span>");
   }
   if (friend.slot_hint && !friend.server_full) {
-    badges.push('<span class="badge">' + escapeHtml(friend.slot_hint) + "</span>");
+    badges.push('<span class="badge">' + escapeHtml(slotText(friend.slot_hint)) + "</span>");
   }
   if (friend.long_session) {
-    badges.push('<span class="badge long">Long session</span>');
+    badges.push('<span class="badge long">' + t("long_session") + "</span>");
   }
   if (friend.squad_label) {
-    badges.push('<span class="badge squad">' + escapeHtml(friend.squad_label) + "</span>");
+    badges.push('<span class="badge squad">SQUAD x' + fmt(friend.squad_size || 1) + "</span>");
   }
 
   let gameBlock = "";
   if (friend.status === "in_game" && friend.game) {
     const players = friend.playing != null
       ? " · " + fmt(friend.playing) +
-        (friend.max_players ? " / " + fmt(friend.max_players) : "") + " players"
+        (friend.max_players ? " / " + fmt(friend.max_players) : "") + " " + t("players")
       : "";
     gameBlock =
-      '<div class="row"><span>Playing now</span><b>' +
+      '<div class="row"><span>' + t("playing_now") + "</span><b>" +
       escapeHtml(friend.game) + escapeHtml(players) + "</b></div>";
     if (friend.session_duration) {
       gameBlock +=
-        '<div class="row"><span>Session time</span><b>' +
-        escapeHtml(friend.session_duration) + " (estimate)</b></div>";
+        '<div class="row"><span>' + t("session_time") + "</span><b>" +
+        escapeHtml(friend.session_duration) + " (" + t("estimate") + ")</b></div>";
     }
   }
 
@@ -380,32 +805,32 @@ function renderFriend(friend) {
   const actions = [];
   if (friend.status === "in_game" && friend.join_url) {
     actions.push(
-      '<a class="btn primary" href="' + escapeHtml(friend.join_url) + '">🎮 Join friend\'s game</a>'
+      '<a class="btn primary" href="' + escapeHtml(friend.join_url) + '">' + t("join_friend_game") + "</a>"
     );
     if (friend.slot_hint) {
       actions.push(
-        '<p class="slot-note">Server slots: ' + escapeHtml(friend.slot_hint) + " (estimate)</p>"
+        '<p class="slot-note">' + t("server_slots", { slot: escapeHtml(slotText(friend.slot_hint)) }) + "</p>"
       );
     }
   } else {
     actions.push(
-      '<a class="btn primary" href="' + escapeHtml(friend.profile_url) + '" target="_blank" rel="noopener">Open Roblox profile</a>'
+      '<a class="btn primary" href="' + escapeHtml(friend.profile_url) + '" target="_blank" rel="noopener">' + t("open_profile") + "</a>"
     );
   }
   if (friend.status === "in_game" && friend.game_url) {
     actions.push(
-      '<a class="btn ghost" href="' + escapeHtml(friend.game_url) + '" target="_blank" rel="noopener">Game page</a>'
+      '<a class="btn ghost" href="' + escapeHtml(friend.game_url) + '" target="_blank" rel="noopener">' + t("game_page") + "</a>"
     );
   }
   if (friend.status === "in_game" && friend.share_text) {
     actions.push(
-      '<button class="btn ghost share-server" type="button">Invite to party / Share server</button>'
+      '<button class="btn ghost share-server" type="button">' + t("invite_party") + "</button>"
     );
   }
 
   const wearing = (friend.wearing || []).map((item) =>
     '<li><span class="item-dot">👕</span><span>' + escapeHtml(item.name || ("item " + item.id)) +
-      (item.price != null ? ' <b class="price">' + fmt(item.price) + " R$</b>" : "") +
+      ' <b class="price">' + escapeHtml(priceLabel(item)) + "</b>" +
     "</span></li>"
   ).join("");
 
@@ -420,13 +845,13 @@ function renderFriend(friend) {
   const sessions = (friend.sessions || []).map((item) =>
     '<li><time>' + escapeHtml(item.start) + "–" + escapeHtml(item.end) + "</time>" +
     '<span class="what">' + escapeHtml(item.game || "Game") + " · " +
-    escapeHtml(item.duration) + (item.ongoing ? " · now" : "") + "</span></li>"
+    escapeHtml(item.duration) + (item.ongoing ? " · " + t("now") : "") + "</span></li>"
   ).join("");
 
   const history = (friend.history || []).map((event) => {
     const what = event.status === "in_game" && event.game
-      ? "joined " + escapeHtml(event.game)
-      : escapeHtml((event.status_label || "").toLowerCase());
+      ? t("joined") + " " + escapeHtml(event.game)
+      : escapeHtml(statusText(event.status_label));
     return (
       '<li><time>' + escapeHtml(event.at) + "</time>" +
       '<span class="what"><span class="dot ' + dotClass(event.status) + '"></span> ' +
@@ -435,6 +860,9 @@ function renderFriend(friend) {
   }).join("");
 
   const description = (friend.description || "").trim();
+  const age = accountAge(friend.created);
+  const ageText = age != null ? fmt(age) + " " + t("days") : "—";
+  const costText = friend.skin_cost ? fmt(friend.skin_cost) + " R$" : (friend.skin_items ? t("price_free") : "—");
 
   el("detail-body").innerHTML =
     '<section class="hero">' +
@@ -450,37 +878,40 @@ function renderFriend(friend) {
     "</section>" +
 
     '<div class="stats">' +
-      '<div class="stat"><b>' + fmt(friend.friends) + "</b><span>friends</span></div>" +
-      '<div class="stat"><b>' + fmt(friend.followers) + "</b><span>followers</span></div>" +
-      '<div class="stat"><b>' + fmt(friend.followings) + "</b><span>following</span></div>" +
+      '<div class="stat"><b>' + fmt(friend.friends) + "</b><span>" + t("friends") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(friend.followers) + "</b><span>" + t("followers") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(friend.followings) + "</b><span>" + t("following") + "</span></div>" +
     "</div>" +
 
     '<div class="actions">' + actions.join("") + "</div>" +
 
     '<section class="panel passport">' +
       '<div class="passport-head">' +
-        '<span class="passport-mark">ROBLOX</span>' +
-        '<span class="muted small">Passport Card</span>' +
+        '<span class="passport-mark">' + t("passport_mark") + "</span>" +
+        '<span class="muted small">' + t("passport") + "</span>" +
       "</div>" +
-      '<div class="row"><span>Username</span><b>@' + escapeHtml(friend.username) + "</b></div>" +
-      '<div class="row"><span>User ID</span><b>' + fmt(friend.roblox_id) + "</b></div>" +
-      '<div class="row"><span>Account created</span><b>' + escapeHtml(friend.created || "—") + "</b></div>" +
-      '<div class="row"><span>Friends</span><b>' + fmt(friend.friends) + "</b></div>" +
-      '<div class="row"><span>Followers</span><b>' + fmt(friend.followers) + "</b></div>" +
+      '<div class="row"><span>' + t("username") + "</span><b>@" + escapeHtml(friend.username) + "</b></div>" +
+      '<div class="row"><span>' + t("user_id") + "</span><b>" + fmt(friend.roblox_id) + "</b></div>" +
+      '<div class="row"><span>' + t("account_created") + "</span><b>" + escapeHtml(friend.created || "—") + "</b></div>" +
+      '<div class="row"><span>' + t("account_age") + "</span><b>" + ageText + "</b></div>" +
+      '<div class="row"><span>' + t("friends") + "</span><b>" + fmt(friend.friends) + "</b></div>" +
+      '<div class="row"><span>' + t("followers") + "</span><b>" + fmt(friend.followers) + "</b></div>" +
+      '<div class="row"><span>' + t("following") + "</span><b>" + fmt(friend.followings) + "</b></div>" +
+      '<div class="row"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
+      '<div class="actions"><button class="btn ghost share-passport" type="button">' + t("share_passport") + "</button></div>" +
     "</section>" +
 
     '<section class="panel">' +
-      "<h3>Avatar Inspector</h3>" +
+      "<h3>" + t("avatar_inspector") + "</h3>" +
       (wearing
         ? '<div class="inspector" id="inspector"></div>' +
-          '<p class="muted small">Skin cost: ' + fmt(friend.skin_cost) + " R$ · " +
-            fmt(friend.skin_items) + " items</p>"
-        : '<p class="muted small">The item list is not available.</p>') +
+          '<p class="muted small">' + t("skin_cost", { cost: fmt(friend.skin_cost || 0), items: fmt(friend.skin_items || 0) }) + "</p>"
+        : '<p class="muted small">' + t("item_unavailable") + "</p>") +
     "</section>" +
 
     (friend.also_on_server && friend.also_on_server.length
       ? '<section class="panel">' +
-          "<h3>Also on this server</h3>" +
+          "<h3>" + t("also_on_server") + "</h3>" +
           '<ul class="items">' +
             friend.also_on_server.map((row) =>
               '<li><span class="item-dot">👥</span><span>' +
@@ -491,10 +922,10 @@ function renderFriend(friend) {
       : "") +
 
     '<section class="panel">' +
-      "<h3>Profile</h3>" +
-      '<div class="row"><span>Account created</span><b>' + escapeHtml(friend.created || "—") + "</b></div>" +
-      '<div class="row"><span>Ban</span><b>' + (friend.is_banned ? "yes" : "no") + "</b></div>" +
-      '<div class="row"><span>In game (24 h)</span><b>' +
+      "<h3>" + t("profile") + "</h3>" +
+      '<div class="row"><span>' + t("account_created") + "</span><b>" + escapeHtml(friend.created || "—") + "</b></div>" +
+      '<div class="row"><span>' + t("ban") + "</span><b>" + (friend.is_banned ? t("yes") : t("no")) + "</b></div>" +
+      '<div class="row"><span>' + t("play_24h") + "</span><b>" +
         escapeHtml(friend.play_text_24h_en || friend.play_text_24h || "0m") + "</b></div>" +
       gameBlock +
       (description
@@ -504,37 +935,50 @@ function renderFriend(friend) {
 
     (sessions
       ? '<section class="panel">' +
-          "<h3>Game sessions today</h3>" +
+          "<h3>" + t("sessions_today") + "</h3>" +
           '<ul class="timeline">' + sessions + "</ul>" +
         "</section>"
       : "") +
 
     '<section class="panel">' +
-      "<h3>On the avatar now</h3>" +
+      "<h3>" + t("on_avatar_now") + "</h3>" +
       (wearing
         ? '<ul class="items">' + wearing + "</ul>"
-        : '<p class="muted small">The item list is not available.</p>') +
+        : '<p class="muted small">' + t("item_unavailable") + "</p>") +
     "</section>" +
 
     '<section class="panel">' +
-      "<h3>Recent badges</h3>" +
+      "<h3>" + t("recent_badges") + "</h3>" +
       (badgeHtml
         ? '<div class="badge-list">' + badgeHtml + "</div>"
-        : '<p class="muted small">' +
-            escapeHtml(friend.badges_hint || "No badges yet.") +
-          "</p>") +
+        : '<p class="muted small">' + escapeHtml(friend.badges_hint || t("no_badges")) + "</p>") +
     "</section>" +
 
     '<section class="panel">' +
-      "<h3>History (24 hours)</h3>" +
+      "<h3>" + t("history") + "</h3>" +
       (history
         ? '<ul class="timeline">' + history + "</ul>"
-        : '<p class="muted small">No events yet.</p>') +
+        : '<p class="muted small">' + t("no_events") + "</p>") +
     "</section>";
 
   const shareButton = el("detail-body").querySelector(".share-server");
   if (shareButton) {
     shareButton.addEventListener("click", () => shareOrCopy(friend.share_text));
+  }
+  const passportButton = el("detail-body").querySelector(".share-passport");
+  if (passportButton) {
+    passportButton.addEventListener("click", () => {
+      const lines = [
+        "Roblox Passport",
+        "@" + (friend.username || "") + " · ID " + friend.roblox_id,
+        t("account_age") + ": " + ageText,
+        t("friends") + ": " + fmt(friend.friends),
+        t("followers") + ": " + fmt(friend.followers),
+        t("following") + ": " + fmt(friend.followings),
+        t("total_outfit") + ": " + costText,
+      ];
+      shareOrCopy(lines.join("\n"));
+    });
   }
 
   if (el("inspector") && (friend.wearing || []).length) {
@@ -558,6 +1002,8 @@ function renderFriend(friend) {
       });
     });
   }
+
+  lastFriend = friend;
 }
 
 async function loadFriend(id) {
@@ -569,8 +1015,8 @@ async function loadFriend(id) {
   adminView.classList.add("hidden");
   detailView.classList.remove("hidden");
   backBtn.classList.remove("hidden");
-  subtitle.textContent = "Player card";
-  el("detail-body").innerHTML = '<p class="muted small">Loading profile...</p>';
+  subtitle.textContent = t("subtitle_detail");
+  el("detail-body").innerHTML = '<p class="muted small">' + t("loading_profile") + "</p>";
 
   try {
     currentId = id;
@@ -578,7 +1024,7 @@ async function loadFriend(id) {
     renderFriend(data);
   } catch (err) {
     el("detail-body").innerHTML = "";
-    showError("Could not load the profile: " + err.message);
+    showError(t("load_profile_fail") + err.message);
   }
 }
 
@@ -589,14 +1035,21 @@ function paintInspector(friend, index) {
   const at = ((index % items.length) + items.length) % items.length;
   const item = items[at];
   box.innerHTML =
-    '<button class="chip inspector-arrow" type="button" data-step="-1" aria-label="Previous item">‹</button>' +
+    '<button class="chip inspector-arrow" type="button" data-step="-1" aria-label="' + t("previous_item") + '">‹</button>' +
+    '<div class="inspector-figure">' +
+      '<svg class="inspector-pointer" viewBox="0 0 34 30" aria-hidden="true">' +
+        '<path d="M2 15 H20" />' +
+        '<path d="M14 9 L20 15 L14 21" />' +
+        '<circle cx="3" cy="15" r="2.4" />' +
+      "</svg>" +
+    "</div>" +
     '<div class="inspector-body">' +
       "<b>" + escapeHtml(item.name || "item " + item.id) + "</b>" +
-      '<div class="muted small">Asset ID ' + fmt(item.id) +
-        " · " + (item.price != null ? fmt(item.price) + " R$" : "price unknown") + "</div>" +
-      '<div class="muted small">' + fmt(at + 1) + " of " + fmt(items.length) + "</div>" +
+      '<div class="muted small">' + t("asset_id", { id: fmt(item.id) }) +
+        " · " + escapeHtml(priceLabel(item)) + "</div>" +
+      '<div class="muted small">' + t("item_of", { at: fmt(at + 1), total: fmt(items.length) }) + "</div>" +
     "</div>" +
-    '<button class="chip inspector-arrow" type="button" data-step="1" aria-label="Next item">›</button>';
+    '<button class="chip inspector-arrow" type="button" data-step="1" aria-label="' + t("next_item") + '">›</button>';
   box.querySelectorAll(".inspector-arrow").forEach((button) => {
     button.addEventListener("click", () => {
       paintInspector(friend, at + Number(button.dataset.step));
@@ -606,24 +1059,24 @@ function paintInspector(friend, index) {
 
 function shareOrCopy(text) {
   const done = (ok) => {
-    const note = ok ? "Copied. Paste it in a chat." : "Copy failed.";
+    const note = ok ? t("copied") : t("copy_failed");
     if (tg && tg.showAlert) tg.showAlert(note);
   };
   if (!text) {
-    if (tg && tg.showAlert) tg.showAlert("Nothing to share yet.");
+    if (tg && tg.showAlert) tg.showAlert(t("nothing_share"));
     return;
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
     return;
   }
-  if (tg && tg.showAlert) tg.showAlert("Copy is not available here.");
+  if (tg && tg.showAlert) tg.showAlert(t("copy_unavailable"));
 }
 
 function slotBadge(item) {
   if (!item.slot_hint) return "";
   return '<span class="slot-hint' + (item.slot_hint === "Full" ? " full" : "") +
-    '">' + escapeHtml(item.slot_hint) + "</span>";
+    '">' + escapeHtml(slotText(item.slot_hint)) + "</span>";
 }
 
 function radarServer(item) {
@@ -632,17 +1085,17 @@ function radarServer(item) {
     .join(", ");
   const players = item.playing != null
     ? '<div class="muted small">' + fmt(item.playing) +
-        (item.max_players ? " / " + fmt(item.max_players) : "") + " players</div>"
+        (item.max_players ? " / " + fmt(item.max_players) : "") + " " + t("players") + "</div>"
     : "";
   const full = item.full
-    ? '<span class="badge full">Server may be full</span>'
+    ? '<span class="badge full">' + t("server_full") + "</span>"
     : "";
   const join = item.web_join_url
     ? '<a class="btn primary" href="' + escapeHtml(item.web_join_url) +
-        '" target="_blank" rel="noopener">Join Game</a>'
+        '" target="_blank" rel="noopener">' + t("join_game") + "</a>"
     : "";
   const share = item.share_text
-    ? '<button class="btn ghost share" type="button">Share server</button>'
+    ? '<button class="btn ghost share" type="button">' + t("share_server") + "</button>"
     : "";
   return (
     '<div class="radar-card" data-share="' + escapeHtml(item.share_text || "") + '">' +
@@ -654,24 +1107,14 @@ function radarServer(item) {
   );
 }
 
-function renderRadar(data) {
-  const servers = (data.servers || []).map(radarServer).join("");
-  const games = (data.games || []).map((item) =>
-    '<div class="row"><span>' + escapeHtml(item.game || "Game") +
-      "</span><b>" + fmt(item.count) + " friends</b></div>"
-  ).join("");
-
-  el("radar-body").innerHTML =
-    '<section class="panel">' +
-      "<h3>Same server</h3>" +
-      (servers || '<p class="muted small">No friends share a server right now.</p>') +
-    "</section>" +
-    '<section class="panel">' +
-      "<h3>Same game</h3>" +
-      (games || '<p class="muted small">No two friends are in the same game now.</p>') +
-    "</section>";
-
+function bindShare() {
   el("radar-body").querySelectorAll(".share").forEach((button) => {
+    button.addEventListener("click", () => {
+      const card = button.closest("[data-share]");
+      if (card) shareOrCopy(card.dataset.share || "");
+    });
+  });
+  el("stats-body").querySelectorAll(".share").forEach((button) => {
     button.addEventListener("click", () => {
       const card = button.closest("[data-share]");
       if (card) shareOrCopy(card.dataset.share || "");
@@ -679,34 +1122,55 @@ function renderRadar(data) {
   });
 }
 
+function renderRadar(data) {
+  lastRadar = data;
+  const servers = (data.servers || []).map(radarServer).join("");
+  const games = (data.games || []).map((item) =>
+    '<div class="row"><span>' + escapeHtml(item.game || "Game") +
+      "</span><b>" + t("friends_count", { count: fmt(item.count) }) + "</b></div>"
+  ).join("");
+
+  el("radar-body").innerHTML =
+    '<section class="panel">' +
+      "<h3>" + t("same_server") + "</h3>" +
+      (servers || '<p class="muted small">' + t("none_shared") + "</p>") +
+    "</section>" +
+    '<section class="panel">' +
+      "<h3>" + t("same_game") + "</h3>" +
+      (games || '<p class="muted small">' + t("none_same_game") + "</p>") +
+    "</section>";
+
+  bindShare();
+}
+
 async function loadRadar() {
   clearError();
-  el("radar-body").innerHTML = '<p class="muted small">Looking for shared servers...</p>';
+  el("radar-body").innerHTML = '<p class="muted small">' + t("radar_loading") + "</p>";
   if (!userId) {
     el("radar-body").innerHTML = "";
-    showError("No user_id. Open the Mini App from the bot.");
+    showError(t("no_user"));
     return;
   }
   try {
     renderRadar(await fetchJson(apiUrl("/api/radar")));
   } catch (err) {
     el("radar-body").innerHTML = "";
-    showError("Could not load the radar: " + err.message);
+    showError(t("radar_fail") + err.message);
   }
 }
 
 function heatmapBlock(heat) {
-  const head = "<h3>Active hours (14 days)</h3>";
+  const head = "<h3>" + t("active_hours") + "</h3>";
   if (!heat || !heat.total) {
     return '<section class="panel">' + head +
-      '<p class="muted small">No activity in the last 14 days.</p></section>';
+      '<p class="muted small">' + t("no_activity") + "</p></section>";
   }
   const hours = heat.hours || [];
   const max = Math.max.apply(null, hours.concat([1]));
   const cells = hours.map((count, hour) => {
     const label = String(hour).padStart(2, "0") + ":00";
     return '<div class="heat-cell" title="' + label + " — " + fmt(count) +
-      ' events"><span style="height:' + Math.round((count / max) * 100) + '%"></span></div>';
+      '"><span style="height:' + Math.round((count / max) * 100) + '%"></span></div>';
   }).join("");
   const peak = heat.peak_hour != null
     ? String(heat.peak_hour).padStart(2, "0") + ":00"
@@ -716,7 +1180,7 @@ function heatmapBlock(heat) {
       '<div class="heatmap">' + cells + "</div>" +
       '<div class="heat-labels"><span>00:00</span><span>06:00</span><span>12:00</span>' +
         "<span>18:00</span><span>23:00</span></div>" +
-      '<p class="muted small">Peak hour: ' + peak + "</p>" +
+      '<p class="muted small">' + t("peak_hour", { hour: peak }) + "</p>" +
     "</section>"
   );
 }
@@ -731,8 +1195,8 @@ function streaksBlock(streaks) {
     "</span><b>" + escapeHtml(row.days_text) + "</b></div>"
   ).join("");
   return (
-    '<section class="panel"><h3>Play streaks</h3>' +
-      (rows || '<p class="muted small">No streaks yet.</p>') +
+    '<section class="panel"><h3>' + t("play_streaks") + "</h3>" +
+      (rows || '<p class="muted small">' + t("no_streaks") + "</p>") +
     "</section>"
   );
 }
@@ -744,10 +1208,10 @@ function squadsBlock(squads) {
       .join(", ");
     const join = item.web_join_url
       ? '<a class="btn primary" href="' + escapeHtml(item.web_join_url) +
-          '" target="_blank" rel="noopener">Join Game</a>'
+          '" target="_blank" rel="noopener">' + t("join_game") + "</a>"
       : "";
     const share = item.share_text
-      ? '<button class="btn ghost share" type="button">Share server</button>'
+      ? '<button class="btn ghost share" type="button">' + t("share_server") + "</button>"
       : "";
     return (
       '<div class="radar-card" data-share="' + escapeHtml(item.share_text || "") + '">' +
@@ -755,7 +1219,7 @@ function squadsBlock(squads) {
         '<div class="muted small">' + friends + "</div>" +
         (item.playing != null
           ? '<div class="muted small">' + fmt(item.playing) +
-              (item.max_players ? " / " + fmt(item.max_players) : "") + " players</div>"
+              (item.max_players ? " / " + fmt(item.max_players) : "") + " " + t("players") + "</div>"
           : "") +
         slotBadge(item) +
         '<div class="actions">' + join + share + "</div>" +
@@ -763,8 +1227,8 @@ function squadsBlock(squads) {
     );
   }).join("");
   return (
-    '<section class="panel"><h3>Squads on one server</h3>' +
-      (rows || '<p class="muted small">No squad right now. A squad is 2+ friends on one server.</p>') +
+    '<section class="panel"><h3>' + t("squads_one_server") + "</h3>" +
+      (rows || '<p class="muted small">' + t("no_squad") + "</p>") +
     "</section>"
   );
 }
@@ -777,13 +1241,13 @@ function switchesBlock(switches) {
           ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />'
           : "") +
         escapeHtml(row.username || "") +
-      "</span><b>" + fmt(row.count) + " switches</b></div>" +
+      "</span><b>" + t("switches", { count: fmt(row.count) }) + "</b></div>" +
       '<div class="muted small">' + escapeHtml((row.games || []).join(" → ")) + "</div>" +
     "</div>"
   ).join("");
   return (
-    '<section class="panel"><h3>Game switches (24 h)</h3>' +
-      (rows || '<p class="muted small">No game switches in the last 24 hours.</p>') +
+    '<section class="panel"><h3>' + t("game_switches") + "</h3>" +
+      (rows || '<p class="muted small">' + t("no_switches") + "</p>") +
     "</section>"
   );
 }
@@ -800,7 +1264,7 @@ function renderStats(data) {
           "<span>" + escapeHtml(row.duration) + "</span>" +
         "</div>" +
         '<div class="bar"><span style="width:' + share + '%"></span></div>' +
-        '<div class="muted small">' + fmt(row.sessions) + " sessions</div>" +
+        '<div class="muted small">' + fmt(row.sessions) + " " + t("sessions") + "</div>" +
       "</div>"
     );
   }).join("");
@@ -809,7 +1273,7 @@ function renderStats(data) {
     '<li><time>' + escapeHtml(item.start) + "</time>" +
     '<span class="what"><b>' + escapeHtml(item.username || "Friend") + "</b> · " +
     escapeHtml(item.game || "Game") + " · " + escapeHtml(item.duration) +
-    (item.ongoing ? " · now" : "") + "</span></li>"
+    (item.ongoing ? " · " + t("now") : "") + "</span></li>"
   ).join("");
 
   const active = (data.active_friends || []).map((row) =>
@@ -820,9 +1284,9 @@ function renderStats(data) {
 
   const summary =
     '<div class="stats">' +
-      '<div class="stat"><b>' + escapeHtml(data.total_text || "0m") + "</b><span>play time</span></div>" +
-      '<div class="stat"><b>' + fmt(data.friends_active) + "</b><span>active friends</span></div>" +
-      '<div class="stat"><b>' + fmt(data.sessions_count) + "</b><span>sessions</span></div>" +
+      '<div class="stat"><b>' + escapeHtml(data.total_text || "0m") + "</b><span>" + t("play_time") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(data.friends_active) + "</b><span>" + t("active_friends") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(data.sessions_count) + "</b><span>" + t("sessions") + "</span></div>" +
     "</div>";
 
   let body = summary;
@@ -833,18 +1297,18 @@ function renderStats(data) {
   } else {
     body +=
       '<section class="panel">' +
-        "<h3>Top games</h3>" +
-        (top || '<p class="muted small">No games tracked yet today.</p>') +
+        "<h3>" + t("top_games") + "</h3>" +
+        (top || '<p class="muted small">' + t("no_games") + "</p>") +
       "</section>" +
       '<section class="panel">' +
-        "<h3>Most active friends</h3>" +
-        (active || '<p class="muted small">Nobody played today yet.</p>') +
+        "<h3>" + t("most_active") + "</h3>" +
+        (active || '<p class="muted small">' + t("nobody_played") + "</p>") +
       "</section>" +
       '<section class="panel">' +
-        "<h3>Timeline</h3>" +
+        "<h3>" + t("timeline") + "</h3>" +
         (timeline
           ? '<ul class="timeline">' + timeline + "</ul>"
-          : '<p class="muted small">No sessions in the last 24 hours.</p>') +
+          : '<p class="muted small">' + t("no_sessions") + "</p>") +
       "</section>" +
       heatmapBlock(data.heatmap) +
       streaksBlock(data.streaks) +
@@ -853,21 +1317,15 @@ function renderStats(data) {
   }
 
   el("stats-body").innerHTML = body;
-
-  el("stats-body").querySelectorAll(".share").forEach((button) => {
-    button.addEventListener("click", () => {
-      const card = button.closest("[data-share]");
-      if (card) shareOrCopy(card.dataset.share || "");
-    });
-  });
+  bindShare();
 }
 
 async function loadStats() {
   clearError();
-  el("stats-body").innerHTML = '<p class="muted small">Loading activity...</p>';
+  el("stats-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   if (!userId) {
     el("stats-body").innerHTML = "";
-    showError("No user_id. Open the Mini App from the bot.");
+    showError(t("no_user"));
     return;
   }
   try {
@@ -875,7 +1333,7 @@ async function loadStats() {
     renderStats(statsData);
   } catch (err) {
     el("stats-body").innerHTML = "";
-    showError("Could not load the activity: " + err.message);
+    showError(t("load_activity_fail") + err.message);
   }
 }
 
@@ -885,17 +1343,17 @@ let shareName = "";
 
 function serverCard(item) {
   const players =
-    fmt(item.playing) + (item.max_players ? " / " + fmt(item.max_players) : "") + " players";
+    fmt(item.playing) + (item.max_players ? " / " + fmt(item.max_players) : "") + " " + t("players");
   const ping = item.ping != null ? " · ping " + fmt(item.ping) + " ms" : "";
   const fps = item.fps != null ? " · " + fmt(item.fps) + " fps" : "";
   const join = item.web_join_url
     ? '<a class="btn primary" href="' + escapeHtml(item.web_join_url) +
-        '" target="_blank" rel="noopener">Join Server</a>'
+        '" target="_blank" rel="noopener">' + t("join") + "</a>"
     : "";
   const share = item.web_join_url
     ? '<button class="btn ghost share" type="button" data-share="' +
         escapeHtml("🎮 " + (shareName || "Roblox") + " server\nJoin: " + item.web_join_url) +
-        '">Share</button>'
+        '">' + t("share_server") + "</button>"
     : "";
   return (
     '<div class="radar-card">' +
@@ -911,10 +1369,10 @@ async function loadServers() {
   const place = (el("finder-place").value || "").trim();
   const sort = el("finder-sort").value || "asc";
   if (!place) {
-    el("finder-body").innerHTML = '<p class="muted small">Enter a place ID first.</p>';
+    el("finder-body").innerHTML = '<p class="muted small">' + t("enter_place") + "</p>";
     return;
   }
-  el("finder-body").innerHTML = '<p class="muted small">Loading servers...</p>';
+  el("finder-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   try {
     const data = await fetchJson(
       apiUrl("/api/servers", { place_id: place, sort: sort })
@@ -923,14 +1381,14 @@ async function loadServers() {
     const rows = (data.servers || []).map(serverCard).join("");
     el("finder-body").innerHTML =
       '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
-      " · " + fmt((data.servers || []).length) + " servers</p>" +
-      (rows || '<p class="muted small">No public servers. Try another place ID.</p>');
+      " · " + t("servers", { count: fmt((data.servers || []).length) }) + "</p>" +
+      (rows || '<p class="muted small">' + t("no_servers") + "</p>");
     el("finder-body").querySelectorAll(".share").forEach((button) => {
       button.addEventListener("click", () => shareOrCopy(button.dataset.share || ""));
     });
   } catch (err) {
     el("finder-body").innerHTML = "";
-    showError("Could not load servers: " + err.message);
+    showError(t("load_servers_fail") + err.message);
   }
 }
 
@@ -938,7 +1396,7 @@ async function makeInvite() {
   const text = (el("invite-place").value || "").trim();
   const instance = (el("invite-instance").value || "").trim();
   if (!text) {
-    el("invite-body").innerHTML = '<p class="muted small">Enter a place ID or a Roblox link.</p>';
+    el("invite-body").innerHTML = '<p class="muted small">' + t("enter_place_link") + "</p>";
     return;
   }
   try {
@@ -951,9 +1409,9 @@ async function makeInvite() {
         "<h3>" + escapeHtml(data.name || "Roblox") + "</h3>" +
         '<div class="muted small server-id">' + escapeHtml(data.join_url || "") + "</div>" +
         '<div class="actions">' +
-          '<button class="btn primary" type="button" id="invite-share">Share to Telegram</button>' +
+          '<button class="btn primary" type="button" id="invite-share">' + t("share_telegram") + "</button>" +
           (data.web_join_url
-            ? '<a class="btn ghost" href="' + escapeHtml(data.web_join_url) + '" target="_blank" rel="noopener">Join</a>'
+            ? '<a class="btn ghost" href="' + escapeHtml(data.web_join_url) + '" target="_blank" rel="noopener">' + t("join") + "</a>"
             : "") +
         "</div>" +
       "</div>";
@@ -963,7 +1421,7 @@ async function makeInvite() {
     }
   } catch (err) {
     el("invite-body").innerHTML = "";
-    showError("Could not make the invite: " + err.message);
+    showError(t("invite_fail") + err.message);
   }
 }
 
@@ -972,10 +1430,9 @@ function renderPlaceWatch(data) {
   const rows = places.map((item) =>
     '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
     '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
-    '">Remove</button></div>'
+    '">' + t("remove") + "</button></div>"
   ).join("");
-  el("watch-body").innerHTML =
-    rows || '<p class="muted small">No watched places yet.</p>';
+  el("watch-body").innerHTML = rows || '<p class="muted small">' + t("no_watched") + "</p>";
   el("watch-body").querySelectorAll(".unwatch").forEach((button) => {
     button.addEventListener("click", () => savePlaceWatch(button.dataset.place, true));
   });
@@ -987,7 +1444,7 @@ async function loadPlaceWatch() {
     renderPlaceWatch(await fetchJson(apiUrl("/api/place-watch")));
   } catch (err) {
     el("watch-body").innerHTML = "";
-    showError("Could not load the watched places: " + err.message);
+    showError(t("load_watch_fail") + err.message);
   }
 }
 
@@ -999,7 +1456,7 @@ async function savePlaceWatch(place, remove) {
     });
     renderPlaceWatch(data);
   } catch (err) {
-    showError("Could not save the place: " + err.message);
+    showError(t("save_place_fail") + err.message);
   }
 }
 
@@ -1008,31 +1465,34 @@ el("invite-go").addEventListener("click", makeInvite);
 el("watch-go").addEventListener("click", () => {
   const place = (el("watch-place").value || "").trim();
   if (!place) {
-    showError("Enter a place ID first.");
+    showError(t("enter_place"));
     return;
   }
   savePlaceWatch(place, false);
 });
 
+function renderFriendWatch(data) {
+  lastFriendWatch = data;
+  const rows = (data.friends || []).map((row) => {
+    let mark = "";
+    if (row.change > 0) mark = " (+" + fmt(row.change) + ")";
+    else if (row.change < 0) mark = " (−" + fmt(Math.abs(row.change)) + ")";
+    return (
+      '<div class="row"><span>' + escapeHtml(row.username) +
+      "</span><b>" + (row.friends != null ? fmt(row.friends) + mark : "—") + "</b></div>"
+    );
+  }).join("");
+  el("friend-watch-body").innerHTML = rows || '<p class="muted small">' + t("no_friends") + "</p>";
+}
+
 async function loadFriendWatch() {
   el("friend-watch-body").innerHTML =
-    '<p class="muted small">Loading friend counts...</p>';
+    '<p class="muted small">' + t("loading_counts") + "</p>";
   try {
-    const data = await fetchJson(apiUrl("/api/friend-watch"));
-    const rows = (data.friends || []).map((row) => {
-      let mark = "";
-      if (row.change > 0) mark = " (+" + fmt(row.change) + ")";
-      else if (row.change < 0) mark = " (−" + fmt(Math.abs(row.change)) + ")";
-      return (
-        '<div class="row"><span>' + escapeHtml(row.username) +
-        "</span><b>" + (row.friends != null ? fmt(row.friends) + mark : "—") + "</b></div>"
-      );
-    }).join("");
-    el("friend-watch-body").innerHTML =
-      rows || '<p class="muted small">No friends yet.</p>';
+    renderFriendWatch(await fetchJson(apiUrl("/api/friend-watch")));
   } catch (err) {
     el("friend-watch-body").innerHTML = "";
-    showError("Could not load friend counts: " + err.message);
+    showError(t("load_counts_fail") + err.message);
   }
 }
 
@@ -1041,16 +1501,17 @@ el("friend-watch-go").addEventListener("click", loadFriendWatch);
 /* ---------- Admin: owner only ---------- */
 
 function renderAdmin(data) {
+  lastAdmin = data;
   const stats = data.stats || {};
   const summary =
     '<div class="stats">' +
-      '<div class="stat"><b>' + fmt(stats.users) + "</b><span>users</span></div>" +
-      '<div class="stat"><b>' + fmt(stats.friends) + "</b><span>friends</span></div>" +
-      '<div class="stat"><b>' + fmt(stats.tracked_targets) + "</b><span>tracked targets</span></div>" +
+      '<div class="stat"><b>' + fmt(stats.users) + "</b><span>" + t("users") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(stats.friends) + "</b><span>" + t("friends") + "</span></div>" +
+      '<div class="stat"><b>' + fmt(stats.tracked_targets) + "</b><span>" + t("tracked_targets") + "</span></div>" +
     "</div>";
   const cards = (data.users || []).map((user) => {
     const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
-    const label = (name || "No name") + (user.username ? " @" + user.username : "");
+    const label = (name || t("no_name")) + (user.username ? " @" + user.username : "");
     const friends = (user.friends || [])
       .map((row) =>
         '<li><span class="item-dot">👤</span><span>' + escapeHtml(row.username) +
@@ -1067,25 +1528,25 @@ function renderAdmin(data) {
     return (
       '<section class="panel admin-user">' +
         "<h3>" + escapeHtml(label) + "</h3>" +
-        '<div class="row"><span>Telegram ID</span><b>' + fmt(user.user_id) + "</b></div>" +
-        '<div class="row"><span>First seen</span><b>' + escapeHtml(user.first_seen || "—") + "</b></div>" +
-        '<div class="row"><span>Last active</span><b>' + escapeHtml(user.last_seen || "—") + "</b></div>" +
-        (friends ? '<ul class="items">' + friends + "</ul>" : '<p class="muted small">No friends.</p>') +
+        '<div class="row"><span>' + t("telegram_id") + "</span><b>" + fmt(user.user_id) + "</b></div>" +
+        '<div class="row"><span>' + t("first_seen") + "</span><b>" + escapeHtml(user.first_seen || "—") + "</b></div>" +
+        '<div class="row"><span>' + t("last_active") + "</span><b>" + escapeHtml(user.last_seen || "—") + "</b></div>" +
+        (friends ? '<ul class="items">' + friends + "</ul>" : '<p class="muted small">' + t("no_friends_user") + "</p>") +
         (games ? '<ul class="items">' + games + "</ul>" : "") +
       "</section>"
     );
   }).join("");
   el("admin-body").innerHTML =
-    summary + (cards || '<p class="muted small">No users yet.</p>');
+    summary + (cards || '<p class="muted small">' + t("no_users") + "</p>");
 }
 
 async function loadAdmin() {
-  el("admin-body").innerHTML = '<p class="muted small">Loading users...</p>';
+  el("admin-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   try {
     renderAdmin(await fetchJson(apiUrl("/api/admin")));
   } catch (err) {
     el("admin-body").innerHTML = "";
-    showError("Could not load the admin panel: " + err.message);
+    showError(t("admin_fail") + err.message);
   }
 }
 
@@ -1100,11 +1561,53 @@ async function loadMe() {
   }
 }
 
-/* ---------- light snow, off by default ---------- */
+/* ---------- language switch ---------- */
+
+const langToggle = el("lang-toggle");
+
+function applyStaticLanguage() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    node.textContent = t(node.dataset.i18n);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+    node.placeholder = t(node.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll("[data-i18n-aria]").forEach((node) => {
+    node.setAttribute("aria-label", t(node.dataset.i18nAria));
+  });
+  langToggle.textContent = lang === "ru" ? "EN" : "RU";
+  langToggle.setAttribute("aria-label", lang === "ru" ? "Switch to English" : "Переключить на русский");
+}
+
+function setLanguage(next) {
+  lang = next === "ru" ? "ru" : "en";
+  localStorage.setItem("rf-lang", lang);
+  applyStaticLanguage();
+  const detailOpen = !detailView.classList.contains("hidden");
+
+  if (detailOpen) {
+    subtitle.textContent = t("subtitle_detail");
+    if (lastFriend) renderFriend(lastFriend);
+  } else {
+    subtitle.textContent = t("subtitle_" + (currentView === "stats" ? "activity" : currentView));
+    if (currentView === "friends") renderList();
+    else if (currentView === "stats" && statsData) renderStats(statsData);
+    else if (currentView === "radar" && lastRadar) renderRadar(lastRadar);
+    else if (currentView === "admin" && lastAdmin) renderAdmin(lastAdmin);
+  }
+  if (currentView === "tools") {
+    if (lastFriendWatch) renderFriendWatch(lastFriendWatch);
+  }
+  clearError();
+}
+
+langToggle.addEventListener("click", () => setLanguage(lang === "ru" ? "en" : "ru"));
+
+/* ---------- permanent crystal snow, no clicks ---------- */
 
 const snowCanvas = el("snow");
-const snowToggle = el("snow-toggle");
-let snowOn = localStorage.getItem("rf-snow") === "on";
+const FLAKE_COUNT = 30;
 let snowFlakes = [];
 let snowFrame = null;
 
@@ -1116,18 +1619,55 @@ function snowSize() {
   if (ctx) ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 }
 
+function makeFlake(first) {
+  const r = 2 + Math.random() * 4;
+  return {
+    x: Math.random() * window.innerWidth,
+    y: first ? Math.random() * window.innerHeight : -8 - Math.random() * 40,
+    r: r,
+    speed: 10 + Math.random() * 26,
+    drift: (Math.random() - 0.5) * 12,
+    angle: Math.random() * Math.PI,
+    spin: (Math.random() - 0.5) * 0.7,
+    alpha: 0.35 + Math.random() * 0.45,
+  };
+}
+
+// Six-ray crystal: three crossing lines with small side branches.
+function drawFlake(ctx, flake) {
+  const r = flake.r;
+  ctx.save();
+  ctx.translate(flake.x, flake.y);
+  ctx.rotate(flake.angle);
+  ctx.strokeStyle = "rgba(232, 242, 255, " + flake.alpha + ")";
+  ctx.lineWidth = Math.max(0.7, r * 0.16);
+  ctx.lineCap = "round";
+  for (let ray = 0; ray < 6; ray += 1) {
+    const a = (Math.PI / 3) * ray;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(dx * r, dy * r);
+    ctx.stroke();
+    const bx = dx * r * 0.55;
+    const by = dy * r * 0.55;
+    const branch = r * 0.38;
+    for (const side of [-1, 1]) {
+      const ba = a + side * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + Math.cos(ba) * branch, by + Math.sin(ba) * branch);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function snowStart() {
   snowSize();
   snowFlakes = [];
-  for (let i = 0; i < 40; i += 1) {
-    snowFlakes.push({
-      x: Math.random() * window.innerWidth,
-      y: Math.random() * window.innerHeight,
-      r: 0.8 + Math.random() * 1.8,
-      speed: 8 + Math.random() * 20,
-      drift: (Math.random() - 0.5) * 10,
-    });
-  }
+  for (let i = 0; i < FLAKE_COUNT; i += 1) snowFlakes.push(makeFlake(true));
   let last = performance.now();
   const step = (now) => {
     const ctx = snowCanvas.getContext("2d");
@@ -1135,46 +1675,32 @@ function snowStart() {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    ctx.fillStyle = "rgba(255, 255, 255, .75)";
     snowFlakes.forEach((flake) => {
       flake.y += flake.speed * dt;
       flake.x += flake.drift * dt;
-      if (flake.y > window.innerHeight + 4) {
-        flake.y = -4;
-        flake.x = Math.random() * window.innerWidth;
+      flake.angle += flake.spin * dt;
+      if (flake.y > window.innerHeight + 10) {
+        snowFlakes[snowFlakes.indexOf(flake)] = makeFlake(false);
+        return;
       }
-      if (flake.x < -4) flake.x = window.innerWidth;
-      if (flake.x > window.innerWidth + 4) flake.x = 0;
-      ctx.beginPath();
-      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
-      ctx.fill();
+      if (flake.x < -10) flake.x = window.innerWidth + 10;
+      if (flake.x > window.innerWidth + 10) flake.x = -10;
+      drawFlake(ctx, flake);
     });
     snowFrame = requestAnimationFrame(step);
   };
   snowFrame = requestAnimationFrame(step);
 }
 
-function snowStop() {
-  if (snowFrame) cancelAnimationFrame(snowFrame);
-  snowFrame = null;
-  const ctx = snowCanvas.getContext("2d");
-  if (ctx) ctx.clearRect(0, 0, snowCanvas.width, snowCanvas.height);
-}
-
-function applySnow(on) {
-  snowOn = !!on;
-  localStorage.setItem("rf-snow", snowOn ? "on" : "off");
-  snowToggle.textContent = snowOn ? "Snow: On" : "Snow: Off";
-  snowCanvas.classList.toggle("hidden", !snowOn);
-  if (snowOn) snowStart();
-  else snowStop();
-}
-
-snowToggle.addEventListener("click", () => applySnow(!snowOn));
+snowCanvas.classList.remove("hidden");
+snowStart();
 window.addEventListener("resize", () => {
-  if (snowOn) snowSize();
+  if (snowFrame) snowSize();
 });
-applySnow(snowOn);
+
+/* ---------- start ---------- */
+
+applyStaticLanguage();
 
 loadMe().then(() => {
   loadFriends().then(() => {
