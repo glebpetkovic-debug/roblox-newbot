@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 tracker.db
 rates.db
+*.log
+*.zip
+screenshots/

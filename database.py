@@ -1,20 +1,45 @@
-"""SQLite storage for tracked Roblox players.
+"""Storage for tracked Roblox players.
+
+Three backends, picked from the environment:
+  * PostgreSQL  - DATABASE_URL starts with postgres:// or postgresql://
+  * Turso/libSQL - TURSO_DATABASE_URL is set, or DATABASE_URL is libsql://
+  * SQLite      - everything else (DB_PATH, default tracker.db)
+
+The code below always writes SQLite-style SQL with "?" placeholders.
+Each backend adapts the SQL and the rows, so one class serves all three.
 
 Tables:
   friends        - players of every Telegram chat with the last snapshot
   settings       - check interval of every chat
   status_history - every status change (the timeline and the statistics)
   avatar_sets    - last known avatar look
-  user_settings  - notification mode and quiet hours of a chat
+  user_settings  - notification mode, quiet hours, timezone, digest
   watch_games    - games that always send a notification
   known_games    - place id to game name, seen by the bot
+  bot_state      - small key/value flags (cookie alert, digest sent)
 """
 
+import base64
+import json
+import logging
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+log = logging.getLogger("tracker.db")
+
 DEFAULT_INTERVAL = 300  # seconds
+
+TABLES = (
+    "friends",
+    "settings",
+    "status_history",
+    "avatar_sets",
+    "user_settings",
+    "watch_games",
+    "known_games",
+    "bot_state",
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS friends (
@@ -25,6 +50,8 @@ CREATE TABLE IF NOT EXISTS friends (
     last_game    TEXT,
     last_place_id INTEGER,
     last_game_instance_id TEXT,
+    last_playing INTEGER,
+    last_max_players INTEGER,
     updated_at   TEXT,
     PRIMARY KEY (user_id, roblox_id)
 );
@@ -43,9 +70,6 @@ CREATE TABLE IF NOT EXISTS status_history (
     timestamp TEXT    NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_history_player
-    ON status_history (roblox_id, timestamp);
-
 CREATE TABLE IF NOT EXISTS avatar_sets (
     roblox_id INTEGER PRIMARY KEY,
     asset_ids TEXT    NOT NULL,
@@ -57,7 +81,10 @@ CREATE TABLE IF NOT EXISTS user_settings (
     watch_mode    TEXT    NOT NULL DEFAULT 'all',
     quiet_enabled INTEGER NOT NULL DEFAULT 0,
     quiet_start   TEXT    NOT NULL DEFAULT '23:00',
-    quiet_end     TEXT    NOT NULL DEFAULT '08:00'
+    quiet_end     TEXT    NOT NULL DEFAULT '08:00',
+    tz_offset     INTEGER NOT NULL DEFAULT 3,
+    digest_enabled INTEGER NOT NULL DEFAULT 0,
+    digest_hour   INTEGER NOT NULL DEFAULT 20
 );
 
 CREATE TABLE IF NOT EXISTS watch_games (
@@ -73,24 +100,49 @@ CREATE TABLE IF NOT EXISTS known_games (
     name       TEXT,
     updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS bot_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+# PostgreSQL needs a real sequence for the auto number column.
+SCHEMA_PG = (
+    SCHEMA.replace(
+        "id        INTEGER PRIMARY KEY AUTOINCREMENT",
+        "id        BIGSERIAL PRIMARY KEY",
+    )
+    .replace("CREATE INDEX IF NOT EXISTS idx_history_player", "CREATE INDEX IF NOT EXISTS idx_history_player")
+)
+SCHEMA_PG += """
+CREATE INDEX IF NOT EXISTS idx_history_player
+    ON status_history (roblox_id, timestamp);
 """
 
 SNAPSHOT_SQL = (
     "INSERT INTO friends "
     "(user_id, roblox_id, username, last_status, last_game, last_place_id, "
-    "last_game_instance_id, updated_at) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+    "last_game_instance_id, last_playing, last_max_players, updated_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
     "ON CONFLICT (user_id, roblox_id) DO UPDATE SET "
     "last_status = excluded.last_status, "
     "last_game = excluded.last_game, "
     "last_place_id = excluded.last_place_id, "
     "last_game_instance_id = excluded.last_game_instance_id, "
+    "last_playing = excluded.last_playing, "
+    "last_max_players = excluded.last_max_players, "
     "updated_at = excluded.updated_at"
 )
 
 # Columns added after the first release. Old databases get them here.
 MIGRATIONS = (
     ("friends", "last_game_instance_id", "TEXT"),
+    ("friends", "last_playing", "INTEGER"),
+    ("friends", "last_max_players", "INTEGER"),
+    ("user_settings", "tz_offset", "INTEGER NOT NULL DEFAULT 3"),
+    ("user_settings", "digest_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("user_settings", "digest_hour", "INTEGER NOT NULL DEFAULT 20"),
 )
 
 
@@ -98,8 +150,28 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-class TrackerDB:
-    """Small wrapper around sqlite3. A connection per call keeps threads safe."""
+# ---------- result objects ----------
+
+
+class Rows:
+    """Small cursor shape shared by every backend."""
+
+    def __init__(self, rows=None, rowcount=0):
+        self._rows = list(rows or [])
+        self.rowcount = rowcount
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+# ---------- backends ----------
+
+
+class SQLiteBackend:
+    name = "sqlite"
 
     def __init__(self, path="tracker.db"):
         self.path = path
@@ -107,23 +179,271 @@ class TrackerDB:
         if folder:
             os.makedirs(folder, exist_ok=True)
 
-    def _connect(self):
+    def schema(self):
+        return SCHEMA
+
+    def connect(self):
         con = sqlite3.connect(self.path, timeout=10)
         con.row_factory = sqlite3.Row
-        return con
+        return _SQLiteConn(con)
+
+    def table_columns(self, con, table):
+        return {
+            row["name"]
+            for row in con.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+
+
+class _SQLiteConn:
+    def __init__(self, con):
+        self.con = con
+
+    def execute(self, sql, params=()):
+        return self.con.execute(sql, params)
+
+    def executescript(self, script):
+        self.con.executescript(script)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.con.commit()
+            else:
+                self.con.rollback()
+        finally:
+            self.con.close()
+        return False
+
+
+def _pg_sql(sql):
+    return sql.replace("?", "%s")
+
+
+class PostgresBackend:
+    name = "postgres"
+
+    def __init__(self, dsn):
+        self.dsn = dsn
+
+    def schema(self):
+        return SCHEMA_PG
+
+    def connect(self):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:  # pragma: no cover - depends on the host
+            raise RuntimeError(
+                "DATABASE_URL points to PostgreSQL, but the psycopg package "
+                "is missing. Add psycopg[binary] to requirements.txt."
+            ) from exc
+        con = psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=10)
+        return _PgConn(con)
+
+    def table_columns(self, con, table):
+        rows = con.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = ?",
+            (table,),
+        ).fetchall()
+        return {row["column_name"] for row in rows}
+
+
+class _PgConn:
+    def __init__(self, con):
+        self.con = con
+
+    def execute(self, sql, params=()):
+        cur = self.con.cursor()
+        cur.execute(_pg_sql(sql), tuple(params or ()))
+        rows = cur.fetchall() if cur.description else []
+        count = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        cur.close()
+        return Rows(rows, count)
+
+    def executescript(self, script):
+        cur = self.con.cursor()
+        try:
+            cur.execute(script)
+        finally:
+            cur.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.con.commit()
+            else:
+                self.con.rollback()
+        finally:
+            self.con.close()
+        return False
+
+
+def _turso_cell(cell):
+    kind = (cell or {}).get("type")
+    value = (cell or {}).get("value")
+    if kind == "null" or kind is None:
+        return None
+    if kind == "integer":
+        return int(value)
+    if kind == "float":
+        return float(value)
+    if kind == "blob":
+        return base64.b64decode(value)
+    return value
+
+
+def _turso_arg(value):
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "integer", "value": str(int(value))}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": repr(value)}
+    return {"type": "text", "value": str(value)}
+
+
+class TursoBackend:
+    """libSQL over the HTTP pipeline. No extra driver needed."""
+
+    name = "turso"
+
+    def __init__(self, url, auth_token=None):
+        text = str(url or "").strip()
+        if text.startswith("libsql://"):
+            text = "https://" + text[len("libsql://"):]
+        elif text.startswith("http://"):
+            pass
+        elif text.startswith("https://"):
+            pass
+        self.url = text.rstrip("/") + "/v2/pipeline"
+        self.auth_token = (auth_token or "").strip() or None
+        self.timeout = 20
+
+    def schema(self):
+        return SCHEMA
+
+    def connect(self):
+        return _TursoConn(self)
+
+    def table_columns(self, con, table):
+        rows = con.execute(f"PRAGMA table_info({table})").fetchall()
+        return {row["name"] for row in rows}
+
+    def pipeline(self, statements):
+        """Run (sql, params) pairs in one HTTP call. Return the results."""
+        import requests
+
+        payload = {
+            "requests": [
+                {
+                    "type": "execute",
+                    "stmt": {
+                        "sql": sql,
+                        "args": [_turso_arg(value) for value in (params or ())],
+                    },
+                }
+                for sql, params in statements
+            ]
+            + [{"type": "close"}]
+        }
+        headers = {"Content-Type": "application/json"}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        resp = requests.post(
+            self.url, json=payload, headers=headers, timeout=self.timeout
+        )
+        if resp.status_code == 401:
+            raise RuntimeError("Turso refused the auth token (HTTP 401)")
+        resp.raise_for_status()
+        data = resp.json()
+        results = []
+        for item in data.get("results") or []:
+            if item.get("type") != "ok":
+                error = (item.get("error") or {}).get("message") or "Turso error"
+                raise RuntimeError(error)
+            response = item.get("response") or {}
+            if response.get("type") != "execute":
+                results.append(Rows())
+                continue
+            result = response.get("result") or {}
+            cols = [col.get("name") for col in result.get("cols") or []]
+            rows = [
+                {name: _turso_cell(cell) for name, cell in zip(cols, row)}
+                for row in result.get("rows") or []
+            ]
+            results.append(Rows(rows, int(result.get("affected_row_count") or 0)))
+        return results
+
+
+class _TursoConn:
+    def __init__(self, backend):
+        self.backend = backend
+
+    def execute(self, sql, params=()):
+        return self.backend.pipeline([(sql, params)])[0]
+
+    def executescript(self, script):
+        statements = [part.strip() for part in script.split(";") if part.strip()]
+        if statements:
+            self.backend.pipeline([(sql, ()) for sql in statements])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def make_backend(path=None, database_url=None, turso_url=None, turso_token=None):
+    """Pick a backend from the environment. SQLite is the safe fallback."""
+    database_url = (database_url or os.getenv("DATABASE_URL", "")).strip()
+    turso_url = (turso_url or os.getenv("TURSO_DATABASE_URL", "")).strip()
+    turso_token = (turso_token or os.getenv("TURSO_AUTH_TOKEN", "")).strip()
+    path = path or os.getenv("DB_PATH", "tracker.db")
+
+    if database_url.startswith(("postgres://", "postgresql://")):
+        return PostgresBackend(database_url)
+    if turso_url or database_url.startswith(("libsql://", "https://", "http://")):
+        url = turso_url or database_url
+        if url:
+            return TursoBackend(url, turso_token)
+    return SQLiteBackend(path)
+
+
+class TrackerDB:
+    """One small wrapper. A new connection per call keeps threads safe."""
+
+    def __init__(self, path="tracker.db", backend=None, **options):
+        self.backend = backend or make_backend(path, **options)
+        self.path = getattr(self.backend, "path", self.backend.name)
+        self.name = self.backend.name
+
+    def _connect(self):
+        return self.backend.connect()
 
     def init_db(self):
         with self._connect() as con:
-            con.executescript(SCHEMA)
+            con.executescript(self.backend.schema())
             self._migrate(con)
+        log.info("База данных: %s", self.name)
         return self
 
     def _migrate(self, con):
         for table, column, kind in MIGRATIONS:
-            names = {
-                row["name"]
-                for row in con.execute(f"PRAGMA table_info({table})").fetchall()
-            }
+            try:
+                names = self.backend.table_columns(con, table)
+            except Exception:
+                log.exception("Не могу прочитать колонки таблицы %s", table)
+                continue
             if column not in names:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
@@ -147,16 +467,16 @@ class TrackerDB:
 
     def remove_friend(self, user_id, roblox_id):
         with self._connect() as con:
-            cur = con.execute(
+            result = con.execute(
                 "DELETE FROM friends WHERE user_id = ? AND roblox_id = ?",
                 (int(user_id), int(roblox_id)),
             )
-        return cur.rowcount > 0
+        return result.rowcount > 0
 
     def get_friends(self, user_id):
         with self._connect() as con:
             rows = con.execute(
-                "SELECT * FROM friends WHERE user_id = ? ORDER BY username COLLATE NOCASE",
+                "SELECT * FROM friends WHERE user_id = ? ORDER BY LOWER(username)",
                 (int(user_id),),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -174,11 +494,17 @@ class TrackerDB:
             rows = con.execute("SELECT * FROM friends ORDER BY user_id").fetchall()
         return [dict(row) for row in rows]
 
+    def all_user_ids(self):
+        """Every chat that has friends."""
+        return sorted({int(row["user_id"]) for row in self.all_friends()})
+
     def count_friends(self, user_id):
         with self._connect() as con:
-            return con.execute(
-                "SELECT COUNT(*) FROM friends WHERE user_id = ?", (int(user_id),)
-            ).fetchone()[0]
+            row = con.execute(
+                "SELECT COUNT(*) AS n FROM friends WHERE user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+        return int(row["n"]) if row else 0
 
     # ---------- status ----------
 
@@ -204,6 +530,8 @@ class TrackerDB:
                     snapshot.get("game"),
                     snapshot.get("place_id"),
                     snapshot.get("game_instance_id"),
+                    snapshot.get("playing"),
+                    snapshot.get("max_players"),
                     now_iso(),
                 ),
             )
@@ -328,7 +656,7 @@ class TrackerDB:
     # ---------- notification settings ----------
 
     def get_notify_settings(self, user_id):
-        """Watch mode and quiet hours of one chat."""
+        """Watch mode, quiet hours, timezone and digest of one chat."""
         with self._connect() as con:
             row = con.execute(
                 "SELECT * FROM user_settings WHERE user_id = ?", (int(user_id),)
@@ -339,17 +667,24 @@ class TrackerDB:
                 "quiet_enabled": False,
                 "quiet_start": "23:00",
                 "quiet_end": "08:00",
+                "tz_offset": 3,
+                "digest_enabled": False,
+                "digest_hour": 20,
             }
         return {
             "watch_mode": row["watch_mode"] or "all",
             "quiet_enabled": bool(row["quiet_enabled"]),
             "quiet_start": row["quiet_start"] or "23:00",
             "quiet_end": row["quiet_end"] or "08:00",
+            "tz_offset": int(row["tz_offset"] if row["tz_offset"] is not None else 3),
+            "digest_enabled": bool(row["digest_enabled"]),
+            "digest_hour": int(row["digest_hour"] if row["digest_hour"] is not None else 20),
         }
 
     def _ensure_settings(self, con, user_id):
         con.execute(
-            "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)",
+            "INSERT INTO user_settings (user_id) VALUES (?) "
+            "ON CONFLICT (user_id) DO NOTHING",
             (int(user_id),),
         )
 
@@ -367,18 +702,43 @@ class TrackerDB:
     def set_quiet_hours(self, user_id, enabled=None, start=None, end=None):
         with self._connect() as con:
             self._ensure_settings(con, user_id)
-            current = self.get_notify_settings(user_id)
-            new_enabled = (
-                current["quiet_enabled"] if enabled is None else bool(enabled)
-            )
-            new_start = start or current["quiet_start"]
-            new_end = end or current["quiet_end"]
+        current = self.get_notify_settings(user_id)
+        new_enabled = current["quiet_enabled"] if enabled is None else bool(enabled)
+        new_start = start or current["quiet_start"]
+        new_end = end or current["quiet_end"]
+        with self._connect() as con:
             con.execute(
                 "UPDATE user_settings SET quiet_enabled = ?, quiet_start = ?, "
                 "quiet_end = ? WHERE user_id = ?",
                 (1 if new_enabled else 0, new_start, new_end, int(user_id)),
             )
         return {"enabled": new_enabled, "start": new_start, "end": new_end}
+
+    def set_timezone(self, user_id, offset):
+        """offset is the shift from UTC in hours, from -12 to 14."""
+        offset = max(-12, min(14, int(offset)))
+        with self._connect() as con:
+            self._ensure_settings(con, user_id)
+            con.execute(
+                "UPDATE user_settings SET tz_offset = ? WHERE user_id = ?",
+                (offset, int(user_id)),
+            )
+        return offset
+
+    def set_digest(self, user_id, enabled=None, hour=None):
+        current = self.get_notify_settings(user_id)
+        new_enabled = current["digest_enabled"] if enabled is None else bool(enabled)
+        new_hour = current["digest_hour"] if hour is None else max(0, min(23, int(hour)))
+        with self._connect() as con:
+            self._ensure_settings(con, user_id)
+            con.execute(
+                "UPDATE user_settings SET digest_enabled = ?, digest_hour = ? "
+                "WHERE user_id = ?",
+                (1 if new_enabled else 0, new_hour, int(user_id)),
+            )
+        return {"enabled": new_enabled, "hour": new_hour}
+
+    # ---------- watchlist ----------
 
     def add_watch_game(self, user_id, place_id, name=None):
         """Add a game to the priority list. False when it is already there."""
@@ -398,11 +758,11 @@ class TrackerDB:
 
     def remove_watch_game(self, user_id, place_id):
         with self._connect() as con:
-            cur = con.execute(
+            result = con.execute(
                 "DELETE FROM watch_games WHERE user_id = ? AND place_id = ?",
                 (int(user_id), int(place_id)),
             )
-        return cur.rowcount > 0
+        return result.rowcount > 0
 
     def get_watch_games(self, user_id):
         with self._connect() as con:
@@ -439,3 +799,75 @@ class TrackerDB:
                 "SELECT name FROM known_games WHERE place_id = ?", (int(place_id),)
             ).fetchone()
         return row["name"] if row else None
+
+    # ---------- small flags ----------
+
+    def get_state(self, key, default=None):
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT value FROM bot_state WHERE key = ?", (str(key),)
+            ).fetchone()
+        return row["value"] if row else default
+
+    def set_state(self, key, value):
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO bot_state (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (str(key), None if value is None else str(value)),
+            )
+        return value
+
+    # ---------- backup ----------
+
+    def export_state(self):
+        """Whole state as a dict, ready to write into a JSON file."""
+        tables = {}
+        for table in TABLES:
+            with self._connect() as con:
+                rows = con.execute(f"SELECT * FROM {table}").fetchall()
+            tables[table] = [dict(row) for row in rows]
+        return {
+            "version": 1,
+            "backend": self.name,
+            "exported_at": now_iso(),
+            "tables": tables,
+        }
+
+    def import_state(self, data, replace=False):
+        """Load a backup. Return {table: rows_written}."""
+        tables = (data or {}).get("tables") or {}
+        if not isinstance(tables, dict):
+            raise ValueError("В файле нет раздела tables")
+        written = {}
+        for table in TABLES:
+            rows = tables.get(table) or []
+            if not isinstance(rows, list) or not rows:
+                written[table] = 0
+                continue
+            columns = []
+            for row in rows:
+                for key in row:
+                    if key not in columns:
+                        columns.append(key)
+            marks = ", ".join("?" for _ in columns)
+            placeholders = ", ".join(columns)
+            keys = ", ".join(columns)
+            sql = (
+                f"INSERT INTO {table} ({keys}) VALUES ({marks}) "
+                f"ON CONFLICT DO NOTHING"
+            )
+            count = 0
+            with self._connect() as con:
+                for row in rows:
+                    params = [row.get(column) for column in columns]
+                    try:
+                        con.execute(sql, params)
+                        count += 1
+                    except Exception:
+                        log.warning("Не могу восстановить строку в %s", table)
+            written[table] = count
+        return written
+
+    def backup_json(self, indent=1):
+        return json.dumps(self.export_state(), ensure_ascii=False, indent=indent)

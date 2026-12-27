@@ -6,13 +6,17 @@ It serves the static files from webapp/ and JSON endpoints:
   GET  /health               200 for UptimeRobot
   GET  /api/friends          list of tracked players
   GET  /api/friend/<id>      full card of one player
-  GET  /api/stats            today's timeline and top games
-  GET  /api/settings         watch mode and quiet hours
-  POST /api/settings         change the watch mode or the quiet hours
+  GET  /api/stats            timeline, top games, heatmap and streaks
+  GET  /api/radar            friends on the same server and in the same game
+  GET  /api/settings         watch mode, quiet hours, timezone, digest
+  POST /api/settings         change the settings
   POST /api/watch            add or remove a game from the watchlist
+  GET  /api/backup           JSON backup (X-Backup-Token)
+  POST /api/restore          JSON restore (X-Backup-Token)
 
-Every /api/ call takes the chat id from the Telegram initData when it is
-valid, then from the user_id query parameter, then from the first chat.
+Auth: every /api/ call needs a valid Telegram initData (HMAC-SHA256 with
+the bot token). The chat id comes only from that signed data. A loose
+mode for local work exists only when ALLOW_INSECURE_DEV=1 is set.
 The bot starts this server in a background thread.
 """
 
@@ -36,12 +40,12 @@ log = logging.getLogger("tracker.webapp")
 WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 
 STATUS_LABELS = {
-    "online": "В сети",
-    "in_game": "В игре",
-    "offline": "Офлайн",
+    "online": "Online",
+    "in_game": "In game",
+    "offline": "Offline",
     "studio": "Roblox Studio",
-    "hidden": "Статус скрыт",
-    "unknown": "Статус недоступен",
+    "hidden": "Status hidden",
+    "unknown": "Status unknown",
 }
 
 AVATAR_CACHE = {}
@@ -72,7 +76,7 @@ def check_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     if not init_data or not bot_token:
         return None
     try:
-        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+        pairs = dict(parse_qsl(str(init_data), keep_blank_values=True))
     except ValueError:
         return None
     received = pairs.pop("hash", None)
@@ -100,38 +104,67 @@ def check_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     return user
 
 
+def share_text(username, game, web_join_url=None):
+    """Text for 'Invite to party / Share server'."""
+    name = username or "A friend"
+    title = game or "a game"
+    lines = [f"🎮 {name} is playing {title} on Roblox now."]
+    if web_join_url:
+        lines.append(f"Join: {web_join_url}")
+    lines.append("Sent from Roblox Friends Tracker.")
+    return "\n".join(lines)
+
+
 def friend_json(row, snapshot, avatar=None):
     snapshot = snapshot or {}
     rid = int(row["roblox_id"])
     place_id = snapshot.get("place_id") or row.get("last_place_id")
     instance_id = snapshot.get("game_instance_id") or row.get("last_game_instance_id")
+    playing = snapshot.get("playing")
+    if playing is None:
+        playing = row.get("last_playing")
+    max_players = snapshot.get("max_players")
+    if max_players is None:
+        max_players = row.get("last_max_players")
+    join_url = roblox_api.join_link(place_id, instance_id)
+    web_join_url = roblox_api.web_join_link(place_id, instance_id)
+    status = snapshot.get("status") or "unknown"
     return {
         "roblox_id": rid,
         "username": row.get("username"),
         "display_name": row.get("username"),
-        "status": snapshot.get("status") or "unknown",
-        "status_label": status_label(snapshot.get("status")),
+        "status": status,
+        "status_label": status_label(status),
         "game": snapshot.get("game") or row.get("last_game"),
         "place_id": place_id,
         "game_instance_id": instance_id,
-        "playing": snapshot.get("playing"),
+        "playing": playing,
+        "max_players": max_players,
+        "server_full": bool(
+            playing is not None and max_players and playing >= max_players
+        ),
         "avatar": avatar,
         "profile_url": roblox_api.PROFILE_URL.format(rid),
         "game_url": (
             roblox_api.GAME_URL.format(int(place_id)) if place_id else None
         ),
-        "join_url": roblox_api.join_link(place_id, instance_id),
-        "web_join_url": roblox_api.web_join_link(place_id, instance_id),
+        "join_url": join_url,
+        "web_join_url": web_join_url,
+        "share_text": share_text(
+            row.get("username"),
+            snapshot.get("game") or row.get("last_game"),
+            web_join_url,
+        ),
     }
 
 
-def event_json(event):
+def event_json(event, tz_offset=None):
     return {
         "status": event.get("status"),
         "status_label": status_label(event.get("status")),
         "game": event.get("game_name"),
         "place_id": event.get("place_id"),
-        "at": activity.format_time(event.get("timestamp")),
+        "at": activity.format_time(event.get("timestamp"), tz_offset),
         "timestamp": event.get("timestamp"),
     }
 
@@ -142,13 +175,14 @@ def session_json(item):
         "place_id": item.get("place_id"),
         "start": item.get("start"),
         "end": item.get("end"),
+        "start_ts": item.get("start_ts"),
         "seconds": item.get("seconds"),
         "duration": activity.duration_en(item.get("seconds")),
         "ongoing": bool(item.get("ongoing")),
     }
 
 
-def create_app(db, api, bot_token=None, init_data_check=True):
+def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=None):
     app = Flask(__name__, static_folder=WEBAPP_DIR, static_url_path="/static")
     app.config["JSON_AS_ASCII"] = False
     # Russian text must stay readable in the JSON, not \uXXXX.
@@ -157,13 +191,20 @@ def create_app(db, api, bot_token=None, init_data_check=True):
     except AttributeError:  # Flask < 2.2
         pass
 
+    token = (bot_token or os.getenv("BOT_TOKEN", "")).strip() or None
+    if allow_insecure is None:
+        allow_insecure = os.getenv("ALLOW_INSECURE_DEV", "").strip() == "1"
+    # Strict by default. The dev mode needs an explicit flag.
+    strict = (not allow_insecure) and init_data_check
+    backup_token = os.getenv("BACKUP_TOKEN", "").strip()
+
     @app.after_request
     def add_headers(response):
         # The Mini App runs inside Telegram, on another origin.
         response.headers["Access-Control-Allow-Origin"] = "*"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
         response.headers["Access-Control-Allow-Headers"] = (
-            "Content-Type, X-Telegram-Init-Data"
+            "Content-Type, X-Telegram-Init-Data, X-Backup-Token"
         )
         ctype = response.headers.get("Content-Type", "")
         if ctype.startswith(("text/", "application/javascript")) and "charset" not in ctype:
@@ -179,7 +220,7 @@ def create_app(db, api, bot_token=None, init_data_check=True):
     def handle_error(exc):
         code = getattr(exc, "code", 500) or 500
         if request.path.startswith(API_PREFIX):
-            return jsonify({"error": f"Ошибка сервера ({code})"}), code
+            return jsonify({"error": f"Server error ({code})"}), code
         return exc
 
     def init_data_from_request():
@@ -193,15 +234,21 @@ def create_app(db, api, bot_token=None, init_data_check=True):
 
     def telegram_user():
         """User from a valid initData, or None."""
-        if not init_data_check or not bot_token:
+        if not init_data_check or not token:
             return None
-        return check_init_data(init_data_from_request(), bot_token)
+        return check_init_data(init_data_from_request(), token)
 
-    def resolve_user_id(required=False):
-        """Chat id: initData, then query, then the first known chat."""
+    def resolve_user_id():
+        """Chat id from the signed initData, or None.
+
+        In the dev mode only, the user_id query parameter or the first
+        known chat is used, so local work needs no Telegram.
+        """
         user = telegram_user()
         if user:
             return int(user["id"])
+        if strict:
+            return None
         raw = request.args.get("user_id")
         if not raw and request.method == "POST":
             body = request.get_json(silent=True) or {}
@@ -211,12 +258,27 @@ def create_app(db, api, bot_token=None, init_data_check=True):
         rows = db.all_friends()
         return rows[0]["user_id"] if rows else None
 
-    def signed_bad_request():
-        """initData was sent but is not valid: say so, do not leak."""
-        if init_data_from_request() and init_data_check and bot_token:
-            if telegram_user() is None:
-                return jsonify({"error": "initData не прошёл проверку"}), 401
+    def auth_error():
+        """401 for a missing or bad initData, None when the call may pass."""
+        if not strict:
+            return None
+        if not token:
+            return (
+                jsonify({"error": "BOT_TOKEN is not set on the server"}),
+                503,
+            )
+        if telegram_user() is None:
+            return (
+                jsonify({"error": "initData is missing or not valid"}),
+                401,
+            )
         return None
+
+    def backup_allowed():
+        if not backup_token:
+            return False
+        given = request.headers.get("X-Backup-Token", "")
+        return hmac.compare_digest(given, backup_token)
 
     def avatars_for(ids):
         missing = [rid for rid in ids if rid not in AVATAR_CACHE]
@@ -230,16 +292,52 @@ def create_app(db, api, bot_token=None, init_data_check=True):
                 AVATAR_CACHE.pop(next(iter(AVATAR_CACHE)))
         return {rid: AVATAR_CACHE.get(rid) for rid in ids}
 
+    def live_friends(user_id):
+        """Rows plus their live snapshot, as the Mini App needs them."""
+        rows = db.get_friends(user_id)
+        ids = [row["roblox_id"] for row in rows]
+        statuses = {}
+        if ids:
+            try:
+                statuses = api.get_statuses(ids)
+            except roblox_api.RobloxAPIError as exc:
+                log.warning("Statuses failed: %s", exc)
+        avatars = avatars_for(ids) if ids else {}
+        friends = []
+        for row in rows:
+            snapshot = statuses.get(row["roblox_id"])
+            if snapshot is None:
+                snapshot = {
+                    "status": row.get("last_status") or "unknown",
+                    "game": row.get("last_game"),
+                    "place_id": row.get("last_place_id"),
+                    "game_instance_id": row.get("last_game_instance_id"),
+                    "playing": row.get("last_playing"),
+                    "max_players": row.get("last_max_players"),
+                }
+            elif snapshot.get("status") == "in_game" and snapshot.get("place_id"):
+                db.remember_game(snapshot.get("place_id"), snapshot.get("game"))
+            friends.append(
+                friend_json(row, snapshot, avatars.get(row["roblox_id"]))
+            )
+        return rows, friends
+
     def settings_json(user_id):
         settings = db.get_notify_settings(user_id)
+        tz = settings["tz_offset"]
         return {
             "user_id": user_id,
             "watch_mode": settings["watch_mode"],
             "quiet_enabled": bool(settings["quiet_enabled"]),
             "quiet_start": settings["quiet_start"],
             "quiet_end": settings["quiet_end"],
+            "tz_offset": tz,
             "quiet_now": bool(settings["quiet_enabled"])
-            and activity.in_quiet_hours(settings["quiet_start"], settings["quiet_end"]),
+            and activity.in_quiet_hours(
+                settings["quiet_start"], settings["quiet_end"], tz_offset=tz
+            ),
+            "digest_enabled": bool(settings["digest_enabled"]),
+            "digest_hour": settings["digest_hour"],
             "watch_games": [
                 {
                     "place_id": int(row["place_id"]),
@@ -255,7 +353,13 @@ def create_app(db, api, bot_token=None, init_data_check=True):
 
     @app.get("/health")
     def health():
-        return jsonify({"ok": True, "service": "roblox-friends-tracker"})
+        return jsonify(
+            {
+                "ok": True,
+                "service": "roblox-friends-tracker",
+                "storage": getattr(db, "name", "sqlite"),
+            }
+        )
 
     @app.get("/favicon.ico")
     def favicon():
@@ -275,45 +379,58 @@ def create_app(db, api, bot_token=None, init_data_check=True):
 
     @app.get("/api/friends")
     def api_friends():
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
-            return jsonify({"error": "user_id не указан"}), 400
-
-        rows = db.get_friends(user_id)
-        ids = [row["roblox_id"] for row in rows]
-        statuses = {}
-        if ids:
-            try:
-                statuses = api.get_statuses(ids)
-            except roblox_api.RobloxAPIError as exc:
-                log.warning("Statuses failed: %s", exc)
-        avatars = avatars_for(ids)
-        for row in rows:
-            snapshot = statuses.get(row["roblox_id"]) or {}
-            if snapshot.get("status") == "in_game" and snapshot.get("place_id"):
-                db.remember_game(snapshot.get("place_id"), snapshot.get("game"))
-        friends = [
-            friend_json(
-                row,
-                statuses.get(row["roblox_id"])
-                or {
-                    "status": row.get("last_status") or "unknown",
-                    "game": row.get("last_game"),
-                    "place_id": row.get("last_place_id"),
-                    "game_instance_id": row.get("last_game_instance_id"),
-                },
-                avatars.get(row["roblox_id"]),
-            )
-            for row in rows
-        ]
+            return jsonify({"error": "user_id is missing"}), 400
+        _, friends = live_friends(user_id)
         return jsonify({"user_id": user_id, "friends": friends})
+
+    @app.get("/api/radar")
+    def api_radar():
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        _, friends = live_friends(user_id)
+        groups = activity.shared_servers(friends)
+        servers = []
+        for group in groups["servers"]:
+            item = dict(group)
+            item["join_url"] = roblox_api.join_link(
+                group["place_id"], group["game_instance_id"]
+            )
+            item["web_join_url"] = roblox_api.web_join_link(
+                group["place_id"], group["game_instance_id"]
+            )
+            item["share_text"] = share_text(
+                ", ".join(friend["username"] for friend in group["friends"]),
+                group["game"],
+                item["web_join_url"],
+            )
+            servers.append(item)
+        games = []
+        for group in groups["games"]:
+            item = dict(group)
+            item["join_url"] = roblox_api.join_link(group["place_id"])
+            item["web_join_url"] = roblox_api.web_join_link(group["place_id"])
+            games.append(item)
+        return jsonify(
+            {
+                "user_id": user_id,
+                "servers": servers,
+                "games": games,
+                "has_company": bool(servers),
+            }
+        )
 
     @app.get("/api/friend/<int:roblox_id>")
     def api_friend(roblox_id):
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         try:
@@ -327,7 +444,7 @@ def create_app(db, api, bot_token=None, init_data_check=True):
         except roblox_api.RobloxAPIError as exc:
             log.warning("Profile failed for %s: %s", roblox_id, exc)
             return (
-                jsonify({"error": f"Не удалось получить профиль Roblox: {exc}"}),
+                jsonify({"error": f"Roblox profile is not available: {exc}"}),
                 502,
             )
 
@@ -343,13 +460,27 @@ def create_app(db, api, bot_token=None, init_data_check=True):
             badges_hint = (
                 roblox_api.BADGE_HINT
                 if not getattr(api, "cookie", None)
-                else "Значки Roblox сейчас недоступны."
+                else "Roblox badges are not available now."
             )
 
         place_id = snapshot.get("place_id")
         instance_id = snapshot.get("game_instance_id")
         if place_id and snapshot.get("status") == "in_game":
             db.remember_game(place_id, snapshot.get("game"))
+
+        # Exact server occupancy, when Roblox lists the server.
+        server = None
+        if place_id and snapshot.get("status") == "in_game":
+            try:
+                server = api.get_public_server(place_id, instance_id)
+            except Exception as exc:  # keep the card alive
+                log.warning("Server info failed for %s: %s", roblox_id, exc)
+        playing = snapshot.get("playing")
+        max_players = snapshot.get("max_players")
+        if server and server.get("playing") is not None:
+            playing = server.get("playing")
+            max_players = server.get("max_players") or max_players
+        web_join_url = roblox_api.web_join_link(place_id, instance_id)
 
         return jsonify(
             {
@@ -372,12 +503,22 @@ def create_app(db, api, bot_token=None, init_data_check=True):
                 "game": snapshot.get("game"),
                 "place_id": place_id,
                 "game_instance_id": instance_id,
-                "playing": snapshot.get("playing"),
+                "playing": playing,
+                "max_players": max_players,
+                "server_full": bool(
+                    playing is not None and max_players and playing >= max_players
+                ),
+                "server": server,
                 "game_url": (
                     roblox_api.GAME_URL.format(int(place_id)) if place_id else None
                 ),
                 "join_url": roblox_api.join_link(place_id, instance_id),
-                "web_join_url": roblox_api.web_join_link(place_id, instance_id),
+                "web_join_url": web_join_url,
+                "share_text": share_text(
+                    profile.get("name") or profile.get("display_name"),
+                    snapshot.get("game"),
+                    web_join_url,
+                ),
                 "profile_url": profile.get("profile_url"),
                 "avatar_full": avatars.get("full"),
                 "avatar_headshot": avatars.get("headshot"),
@@ -387,28 +528,40 @@ def create_app(db, api, bot_token=None, init_data_check=True):
                 "play_seconds_24h": play,
                 "play_text_24h": activity.duration_text(play),
                 "play_text_24h_en": activity.duration_en(play),
+                "streak_days": activity.streak_days(
+                    activity.play_days(events)
+                ),
                 "sessions": [
                     session_json(item)
-                    for item in activity.sessions(events)[-10:][::-1]
+                    for item in sorted(
+                        activity.sessions(events),
+                        key=lambda row: row["start_ts"],
+                        reverse=True,
+                    )[:10]
                 ],
-                "history": [event_json(event) for event in reversed(events[-10:])],
+                "history": [
+                    event_json(event) for event in reversed(events[-10:])
+                ],
             }
         )
 
     @app.get("/api/stats")
     def api_stats():
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
-            return jsonify({"error": "user_id не указан"}), 400
+            return jsonify({"error": "user_id is missing"}), 400
 
+        settings = db.get_notify_settings(user_id)
+        tz = settings["tz_offset"]
         rows = db.get_friends(user_id)
         ids = [row["roblox_id"] for row in rows]
         names = {int(row["roblox_id"]): row["username"] for row in rows}
         events = db.get_events_since(ids, hours=24) if ids else {}
-        summary = activity.summarize_day(events)
+        summary = activity.summarize_day(events, tz_offset=tz)
+        long_events = db.get_events_since(ids, hours=24 * 14) if ids else {}
         avatars = avatars_for(ids) if ids else {}
 
         games = [
@@ -429,7 +582,7 @@ def create_app(db, api, bot_token=None, init_data_check=True):
 
         timeline = []
         for rid, friend_events in events.items():
-            for item in activity.sessions(friend_events):
+            for item in activity.sessions(friend_events, tz_offset=tz):
                 timeline.append(
                     dict(
                         session_json(item),
@@ -437,7 +590,8 @@ def create_app(db, api, bot_token=None, init_data_check=True):
                         roblox_id=int(rid),
                     )
                 )
-        timeline.sort(key=lambda item: item.get("start") or "", reverse=True)
+        # Newest sessions always come first, also across days.
+        timeline.sort(key=lambda item: item.get("start_ts") or "", reverse=True)
         timeline = timeline[:20]
 
         active = [
@@ -456,10 +610,30 @@ def create_app(db, api, bot_token=None, init_data_check=True):
             if data["seconds"] > 0
         ]
 
+        streaks = []
+        for rid, friend_events in long_events.items():
+            days = activity.play_days(friend_events, tz)
+            streak = activity.streak_days(days, tz_offset=tz)
+            if streak <= 0:
+                continue
+            streaks.append(
+                {
+                    "roblox_id": int(rid),
+                    "username": names.get(int(rid)) or f"ID {rid}",
+                    "avatar": avatars.get(int(rid)),
+                    "days": streak,
+                    "days_text": f"{streak} day" + ("" if streak == 1 else "s"),
+                }
+            )
+        streaks.sort(key=lambda row: (-row["days"], row["username"] or ""))
+
+        heat = activity.heatmap_days(long_events, tz)
+
         return jsonify(
             {
                 "user_id": user_id,
                 "hours": 24,
+                "tz_offset": tz,
                 "total_seconds": summary["total_seconds"],
                 "total_text": activity.duration_en(summary["total_seconds"]),
                 "friends_total": len(rows),
@@ -468,27 +642,34 @@ def create_app(db, api, bot_token=None, init_data_check=True):
                 "top_games": games,
                 "timeline": timeline,
                 "active_friends": active,
+                "heatmap": {
+                    "hours": heat["hours"],
+                    "total": heat["total"],
+                    "peak_hour": heat["peak_hour"],
+                    "days": 14,
+                },
+                "streaks": streaks,
             }
         )
 
     @app.get("/api/settings")
     def api_settings_get():
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
-            return jsonify({"error": "user_id не указан"}), 400
+            return jsonify({"error": "user_id is missing"}), 400
         return jsonify(settings_json(user_id))
 
     @app.post("/api/settings")
     def api_settings_post():
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
-            return jsonify({"error": "user_id не указан"}), 400
+            return jsonify({"error": "user_id is missing"}), 400
         body = request.get_json(silent=True) or {}
 
         mode = body.get("watch_mode")
@@ -502,31 +683,74 @@ def create_app(db, api, bot_token=None, init_data_check=True):
             if (body.get("quiet_start") and not start) or (
                 body.get("quiet_end") and not end
             ):
-                return jsonify({"error": "Время тихих часов: ЧЧ:ММ"}), 400
+                return jsonify({"error": "Quiet hours need HH:MM"}), 400
             db.set_quiet_hours(user_id, enabled=enabled, start=start, end=end)
+
+        if body.get("tz_offset") is not None:
+            try:
+                db.set_timezone(user_id, int(body.get("tz_offset")))
+            except (TypeError, ValueError):
+                return jsonify({"error": "tz_offset must be a number"}), 400
+
+        if body.get("digest_enabled") is not None or body.get("digest_hour") is not None:
+            try:
+                hour = (
+                    None
+                    if body.get("digest_hour") is None
+                    else int(body.get("digest_hour"))
+                )
+            except (TypeError, ValueError):
+                return jsonify({"error": "digest_hour must be a number"}), 400
+            db.set_digest(
+                user_id,
+                enabled=body.get("digest_enabled"),
+                hour=hour,
+            )
 
         return jsonify(settings_json(user_id))
 
     @app.post("/api/watch")
     def api_watch():
-        bad = signed_bad_request()
+        bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
-            return jsonify({"error": "user_id не указан"}), 400
+            return jsonify({"error": "user_id is missing"}), 400
         body = request.get_json(silent=True) or {}
         raw = body.get("place_id")
         try:
             place_id = int(raw)
         except (TypeError, ValueError):
-            return jsonify({"error": "place_id не указан"}), 400
+            return jsonify({"error": "place_id is missing"}), 400
         if body.get("remove"):
             db.remove_watch_game(user_id, place_id)
         else:
             name = body.get("name") or db.game_name(place_id)
             db.add_watch_game(user_id, place_id, name)
         return jsonify(settings_json(user_id))
+
+    @app.get("/api/backup")
+    def api_backup():
+        if not backup_allowed():
+            return jsonify({"error": "backup is disabled or the token is wrong"}), 403
+        data = db.export_state()
+        resp = jsonify(data)
+        resp.headers["Content-Disposition"] = (
+            'attachment; filename="tracker-backup.json"'
+        )
+        return resp
+
+    @app.post("/api/restore")
+    def api_restore():
+        if not backup_allowed():
+            return jsonify({"error": "backup is disabled or the token is wrong"}), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            written = db.import_state(body)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "written": written})
 
     return app
 

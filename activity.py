@@ -36,12 +36,22 @@ def seconds_since(value, now=None):
     return max(0, int((current - moment).total_seconds()))
 
 
-def format_time(value):
-    """'2026-12-25T11:30:00+00:00' -> '14:30' (Moscow time)."""
+def user_tz(offset=None):
+    """Timezone of a chat: tz_offset hours from UTC, default Moscow."""
+    try:
+        offset = 3 if offset is None else int(offset)
+    except (TypeError, ValueError):
+        offset = 3
+    offset = max(-12, min(14, offset))
+    return timezone(timedelta(hours=offset))
+
+
+def format_time(value, tz_offset=None):
+    """'2026-12-25T11:30:00+00:00' -> '14:30' in the chat timezone."""
     moment = parse_ts(value)
     if moment is None:
         return "—"
-    return moment.astimezone(LOCAL_TZ).strftime("%H:%M")
+    return moment.astimezone(user_tz(tz_offset)).strftime("%H:%M")
 
 
 def format_clock(value):
@@ -114,21 +124,21 @@ def play_seconds(events, now=None):
     return total
 
 
-def _close(session, moment, ongoing=False):
+def _close(session, moment, ongoing=False, tz_offset=None):
     seconds = max(0, int((moment - session["start"]).total_seconds()))
     return {
         "game": session.get("game"),
         "place_id": session.get("place_id"),
         "start_ts": session["start"].isoformat(timespec="seconds"),
         "end_ts": moment.isoformat(timespec="seconds"),
-        "start": format_time(session["start"].isoformat()),
-        "end": format_time(moment.isoformat()),
+        "start": format_time(session["start"].isoformat(), tz_offset),
+        "end": format_time(moment.isoformat(), tz_offset),
         "seconds": seconds,
         "ongoing": ongoing,
     }
 
 
-def sessions(events, now=None, min_seconds=MIN_SESSION_SECONDS):
+def sessions(events, now=None, min_seconds=MIN_SESSION_SECONDS, tz_offset=None):
     """Split the history into game sessions.
 
     A new 'in_game' event inside a session starts a new one, so a change
@@ -149,7 +159,7 @@ def sessions(events, now=None, min_seconds=MIN_SESSION_SECONDS):
                     "start": moment,
                 }
             else:
-                closed = _close(started, moment)
+                closed = _close(started, moment, tz_offset=tz_offset)
                 if closed["seconds"] >= min_seconds:
                     result.append(closed)
                 started = {
@@ -158,18 +168,18 @@ def sessions(events, now=None, min_seconds=MIN_SESSION_SECONDS):
                     "start": moment,
                 }
         elif started is not None:
-            closed = _close(started, moment)
+            closed = _close(started, moment, tz_offset=tz_offset)
             if closed["seconds"] >= min_seconds:
                 result.append(closed)
             started = None
     if started is not None:
-        closed = _close(started, current, ongoing=True)
+        closed = _close(started, current, ongoing=True, tz_offset=tz_offset)
         if closed["seconds"] >= min_seconds:
             result.append(closed)
     return result
 
 
-def summarize_day(days_events, now=None, limit=5):
+def summarize_day(days_events, now=None, limit=5, tz_offset=None):
     """Totals and top games for a {roblox_id: events} mapping.
 
     Returns {'total_seconds', 'sessions', 'top_games', 'per_friend'}.
@@ -179,7 +189,7 @@ def summarize_day(days_events, now=None, limit=5):
     per_friend = {}
     totals = {}
     for roblox_id, events in (days_events or {}).items():
-        friend_sessions = sessions(events, now=current)
+        friend_sessions = sessions(events, now=current, tz_offset=tz_offset)
         per_friend[int(roblox_id)] = {
             "seconds": sum(item["seconds"] for item in friend_sessions),
             "sessions": len(friend_sessions),
@@ -210,8 +220,8 @@ def summarize_day(days_events, now=None, limit=5):
     }
 
 
-def in_quiet_hours(start, end, now=None):
-    """True when the Moscow clock is inside the quiet window.
+def in_quiet_hours(start, end, now=None, tz_offset=None):
+    """True when the chat clock is inside the quiet window.
 
     A window like 23:00-08:00 crosses midnight. Equal start and end
     means 'always quiet' only when the window is enabled by the caller.
@@ -220,7 +230,7 @@ def in_quiet_hours(start, end, now=None):
     end = format_clock(end)
     if not start or not end:
         return False
-    current = (now or datetime.now(timezone.utc)).astimezone(LOCAL_TZ)
+    current = (now or datetime.now(timezone.utc)).astimezone(user_tz(tz_offset))
     minutes = current.hour * 60 + current.minute
 
     def to_minutes(text):
@@ -234,3 +244,156 @@ def in_quiet_hours(start, end, now=None):
     if start_min < end_min:
         return start_min <= minutes < end_min
     return minutes >= start_min or minutes < end_min
+
+
+def heatmap(events, tz_offset=None):
+    """Count status changes by hour of the day. 24 buckets, index 0 = 00:00."""
+    buckets = [0] * 24
+    for event in events or []:
+        moment = parse_ts(event.get("timestamp"))
+        if moment is None:
+            continue
+        if event.get("status") not in ("in_game", "online", "studio"):
+            continue
+        buckets[moment.astimezone(user_tz(tz_offset)).hour] += 1
+    return buckets
+
+
+def heatmap_days(events_by_id, tz_offset=None):
+    """One heatmap for many friends: {hours: [...], total: n, peak_hour}."""
+    buckets = [0] * 24
+    for events in (events_by_id or {}).values():
+        local = heatmap(events, tz_offset)
+        buckets = [a + b for a, b in zip(buckets, local)]
+    peak = max(range(24), key=lambda hour: buckets[hour]) if any(buckets) else None
+    return {"hours": buckets, "total": sum(buckets), "peak_hour": peak}
+
+
+def local_day(value, tz_offset=None):
+    """Date of a timestamp in the chat timezone, or None."""
+    moment = parse_ts(value)
+    if moment is None:
+        return None
+    return moment.astimezone(user_tz(tz_offset)).date()
+
+
+def play_days(events, tz_offset=None):
+    """Sorted set of local days that have a game event."""
+    days = set()
+    for event in events or []:
+        if event.get("status") != "in_game":
+            continue
+        day = local_day(event.get("timestamp"), tz_offset)
+        if day:
+            days.add(day)
+    return days
+
+
+def streak_days(days, now=None, tz_offset=None):
+    """Days in a row with play time, counted back from today or yesterday."""
+    if not days:
+        return 0
+    today = (now or datetime.now(timezone.utc)).astimezone(
+        user_tz(tz_offset)
+    ).date()
+    start = today if today in days else today - timedelta(days=1)
+    if start not in days:
+        return 0
+    count = 0
+    day = start
+    while day in days:
+        count += 1
+        day -= timedelta(days=1)
+    return count
+
+
+def shared_servers(friends):
+    """Groups of 2+ friends that sit on the same server, and on the same game.
+
+    Every friend is a dict with roblox_id, username, status, game, place_id,
+    game_instance_id, playing and max_players.
+    """
+    servers = {}
+    games = {}
+    names = {}
+    for friend in friends or []:
+        if friend.get("status") != "in_game":
+            continue
+        rid = int(friend.get("roblox_id") or 0)
+        if not rid:
+            continue
+        names[rid] = friend.get("username") or f"ID {rid}"
+        place_id = friend.get("place_id")
+        instance_id = (friend.get("game_instance_id") or "").strip()
+        if place_id and instance_id:
+            key = (int(place_id), instance_id)
+            servers.setdefault(key, []).append(friend)
+        if place_id:
+            games.setdefault(int(place_id), []).append(friend)
+
+    def group(rows):
+        place_id = rows[0].get("place_id")
+        instance_id = (rows[0].get("game_instance_id") or "").strip() or None
+        playing = max(
+            [int(row["playing"]) for row in rows if row.get("playing") is not None],
+            default=None,
+        )
+        max_players = next(
+            (int(row["max_players"]) for row in rows if row.get("max_players")),
+            None,
+        )
+        return {
+            "game": rows[0].get("game"),
+            "place_id": int(place_id) if place_id else None,
+            "game_instance_id": instance_id,
+            "friends": [
+                {"roblox_id": int(row["roblox_id"]), "username": row.get("username")}
+                for row in rows
+            ],
+            "count": len(rows),
+            "playing": playing,
+            "max_players": max_players,
+            "full": bool(playing is not None and max_players and playing >= max_players),
+        }
+
+    same_server = [group(rows) for rows in servers.values() if len(rows) >= 2]
+    same_game = [group(rows) for rows in games.values() if len(rows) >= 2]
+    same_server.sort(key=lambda item: item["count"], reverse=True)
+    same_game.sort(key=lambda item: item["count"], reverse=True)
+    return {"servers": same_server, "games": same_game}
+
+
+def digest_lines(events_by_id, names, now=None, tz_offset=None, top=3):
+    """Short daily digest: total time, top games and a leaderboard."""
+    summary = summarize_day(events_by_id, now=now, limit=top, tz_offset=tz_offset)
+    leaderboard = sorted(
+        (
+            (int(rid), data["seconds"])
+            for rid, data in summary["per_friend"].items()
+            if data["seconds"] > 0
+        ),
+        key=lambda pair: pair[1],
+        reverse=True,
+    )[:5]
+    return {
+        "total_seconds": summary["total_seconds"],
+        "total_text": duration_text(summary["total_seconds"]),
+        "top_games": [
+            {
+                "game": row["game"],
+                "seconds": row["seconds"],
+                "text": duration_text(row["seconds"]),
+            }
+            for row in summary["top_games"]
+        ],
+        "leaderboard": [
+            {
+                "roblox_id": rid,
+                "username": names.get(rid) or f"ID {rid}",
+                "seconds": seconds,
+                "text": duration_text(seconds),
+            }
+            for rid, seconds in leaderboard
+        ],
+        "sessions": len(summary["sessions"]),
+    }

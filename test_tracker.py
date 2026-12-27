@@ -816,7 +816,9 @@ class WebAppTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.db = TrackerDB(os.path.join(self.folder.name, "tracker.db")).init_db()
         self.db.add_friend(42, 156, "Roblox")
-        self.client = create_app(self.db, StubAPI()).test_client()
+        self.client = create_app(
+            self.db, StubAPI(), allow_insecure=True
+        ).test_client()
 
     def tearDown(self):
         self.folder.cleanup()
@@ -835,7 +837,7 @@ class WebAppTests(unittest.TestCase):
         friend = data["friends"][0]
         self.assertEqual(friend["username"], "Roblox")
         self.assertEqual(friend["status"], "in_game")
-        self.assertEqual(friend["status_label"], "В игре")
+        self.assertEqual(friend["status_label"], "In game")
         self.assertEqual(friend["avatar"], "https://img/156-avatar-headshot.png")
         self.assertIn("roblox.com/games/4483381587", friend["game_url"])
 
@@ -852,16 +854,52 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(data["display_name"], "Roblox")
         self.assertEqual(data["friends"], 1234)
         self.assertEqual(data["avatar_full"], "https://img/full.png")
-        self.assertEqual(data["status_label"], "В игре")
+        self.assertEqual(data["status_label"], "In game")
         self.assertEqual(data["created"], "2006-02-27")
         self.assertEqual(len(data["history"]), 1)
-        self.assertEqual(data["history"][0]["status_label"], "В игре")
+        self.assertEqual(data["history"][0]["status_label"], "In game")
         self.assertTrue(data["play_text_24h"])
         self.assertEqual(data["avatar_headshot"], "https://img/head.png")
         self.assertEqual(data["wearing"][0]["name"], "Item 1")
         self.assertEqual(data["badges"][0]["name"], "Welcome")
         self.assertIsNone(data["badges_hint"])
         self.assertIsNone(data["status_hint"])
+
+    def test_radar_endpoint(self):
+        self.db.add_friend(42, 157, "Builder")
+        resp = self.client.get("/api/radar?user_id=42")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data["games"][0]["count"], 2)
+        self.assertIn("servers", data)
+
+    def test_stats_have_heatmap_and_streaks(self):
+        resp = self.client.get("/api/stats?user_id=42")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(len(data["heatmap"]["hours"]), 24)
+        self.assertIn("streaks", data)
+
+
+class StrictAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.db = TrackerDB(os.path.join(self.folder.name, "tracker.db")).init_db()
+        self.db.add_friend(42, 156, "Roblox")
+        self.client = create_app(
+            self.db, StubAPI(), bot_token="123:abc", allow_insecure=False
+        ).test_client()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_api_rejects_missing_init_data(self):
+        resp = self.client.get("/api/friends?user_id=42")
+        self.assertEqual(resp.status_code, 401)
+
+    def test_health_and_index_stay_open(self):
+        self.assertEqual(self.client.get("/health").status_code, 200)
+        self.assertEqual(self.client.get("/").status_code, 200)
 
 
 class EndToEndFlowTests(unittest.TestCase):

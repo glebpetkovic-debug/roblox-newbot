@@ -25,6 +25,7 @@ const el = (id) => document.getElementById(id);
 const friendsView = el("friends");
 const detailView = el("detail");
 const statsView = el("stats");
+const radarView = el("radar");
 const friendList = el("friends-list");
 const backBtn = el("back");
 const subtitle = el("subtitle");
@@ -89,6 +90,7 @@ async function fetchJson(url, options) {
 el("retry").addEventListener("click", () => {
   if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
   else if (currentView === "stats") loadStats();
+  else if (currentView === "radar") loadRadar();
   else loadFriends();
 });
 
@@ -108,6 +110,7 @@ function closeDetail() {
   detailView.classList.add("hidden");
   friendsView.classList.remove("hidden");
   statsView.classList.add("hidden");
+  radarView.classList.add("hidden");
   currentView = "friends";
   backBtn.classList.add("hidden");
   setActiveTab("friends");
@@ -130,10 +133,14 @@ function switchView(view) {
   detailView.classList.add("hidden");
   friendsView.classList.toggle("hidden", view !== "friends");
   statsView.classList.toggle("hidden", view !== "stats");
+  radarView.classList.toggle("hidden", view !== "radar");
   setActiveTab(view);
   if (view === "stats") {
     subtitle.textContent = "Activity overview";
     loadStats();
+  } else if (view === "radar") {
+    subtitle.textContent = "Friends on the same server";
+    loadRadar();
   } else {
     subtitle.textContent = "Друзья и их статусы";
   }
@@ -282,6 +289,9 @@ function renderFriend(friend) {
     '<span class="badge"><span class="dot ' + dotClass(friend.status) + '"></span>' +
       escapeHtml(friend.status_label) + "</span>",
   ];
+  if (friend.server_full) {
+    badges.push('<span class="badge full">Server may be full</span>');
+  }
 
   let gameBlock = "";
   if (friend.status === "in_game" && friend.game) {
@@ -308,6 +318,11 @@ function renderFriend(friend) {
   if (friend.status === "in_game" && friend.game_url) {
     actions.push(
       '<a class="btn ghost" href="' + escapeHtml(friend.game_url) + '" target="_blank" rel="noopener">Страница игры</a>'
+    );
+  }
+  if (friend.status === "in_game" && friend.share_text) {
+    actions.push(
+      '<button class="btn ghost share-server" type="button">Invite to party / Share server</button>'
     );
   }
 
@@ -405,6 +420,11 @@ function renderFriend(friend) {
         : '<p class="muted small">Событий пока нет.</p>') +
     "</section>";
 
+  const shareButton = el("detail-body").querySelector(".share-server");
+  if (shareButton) {
+    shareButton.addEventListener("click", () => shareOrCopy(friend.share_text));
+  }
+
   // Avatar view switcher: full body or headshot.
   const img = el("hero-img");
   if (img) {
@@ -428,6 +448,7 @@ async function loadFriend(id) {
   clearError();
   friendsView.classList.add("hidden");
   statsView.classList.add("hidden");
+  radarView.classList.add("hidden");
   detailView.classList.remove("hidden");
   backBtn.classList.remove("hidden");
   subtitle.textContent = "Карточка игрока";
@@ -441,6 +462,129 @@ async function loadFriend(id) {
     el("detail-body").innerHTML = "";
     showError("Не удалось загрузить профиль: " + err.message);
   }
+}
+
+function shareOrCopy(text) {
+  const done = (ok) => {
+    const note = ok ? "Copied. Paste it in a chat." : "Copy failed.";
+    if (tg && tg.showAlert) tg.showAlert(note);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+    return;
+  }
+  if (tg && tg.showAlert) tg.showAlert("Copy is not available here.");
+}
+
+function radarServer(item) {
+  const friends = (item.friends || [])
+    .map((friend) => escapeHtml(friend.username))
+    .join(", ");
+  const players = item.playing != null
+    ? '<div class="muted small">' + fmt(item.playing) +
+        (item.max_players ? " / " + fmt(item.max_players) : "") + " players</div>"
+    : "";
+  const full = item.full
+    ? '<span class="badge full">Server may be full</span>'
+    : "";
+  const join = item.web_join_url
+    ? '<a class="btn primary" href="' + escapeHtml(item.web_join_url) +
+        '" target="_blank" rel="noopener">Join Game</a>'
+    : "";
+  const share = item.share_text
+    ? '<button class="btn ghost share" type="button">Share server</button>'
+    : "";
+  return (
+    '<div class="radar-card" data-share="' + escapeHtml(item.share_text || "") + '">' +
+      "<h3>" + escapeHtml(item.game || "Game") + "</h3>" +
+      '<div class="muted small">' + friends + "</div>" +
+      players + full +
+      '<div class="actions">' + join + share + "</div>" +
+    "</div>"
+  );
+}
+
+function renderRadar(data) {
+  const servers = (data.servers || []).map(radarServer).join("");
+  const games = (data.games || []).map((item) =>
+    '<div class="row"><span>' + escapeHtml(item.game || "Game") +
+      "</span><b>" + fmt(item.count) + " friends</b></div>"
+  ).join("");
+
+  el("radar-body").innerHTML =
+    '<section class="panel">' +
+      "<h3>Same server</h3>" +
+      (servers || '<p class="muted small">No friends share a server right now.</p>') +
+    "</section>" +
+    '<section class="panel">' +
+      "<h3>Same game</h3>" +
+      (games || '<p class="muted small">No two friends are in the same game now.</p>') +
+    "</section>";
+
+  el("radar-body").querySelectorAll(".share").forEach((button) => {
+    button.addEventListener("click", () => {
+      const card = button.closest("[data-share]");
+      if (card) shareOrCopy(card.dataset.share || "");
+    });
+  });
+}
+
+async function loadRadar() {
+  clearError();
+  el("radar-body").innerHTML = '<p class="muted small">Looking for shared servers...</p>';
+  if (!userId) {
+    el("radar-body").innerHTML = "";
+    showError("Не указан user_id. Откройте Mini App из бота.");
+    return;
+  }
+  try {
+    renderRadar(await fetchJson(apiUrl("/api/radar")));
+  } catch (err) {
+    el("radar-body").innerHTML = "";
+    showError("Could not load the radar: " + err.message);
+  }
+}
+
+function heatmapBlock(heat) {
+  const head = "<h3>Active hours (14 days)</h3>";
+  if (!heat || !heat.total) {
+    return '<section class="panel">' + head +
+      '<p class="muted small">No activity in the last 14 days.</p></section>';
+  }
+  const hours = heat.hours || [];
+  const max = Math.max.apply(null, hours.concat([1]));
+  const cells = hours.map((count, hour) => {
+    const label = String(hour).padStart(2, "0") + ":00";
+    return '<div class="heat-cell" title="' + label + " — " + fmt(count) +
+      ' events"><span style="height:' + Math.round((count / max) * 100) + '%"></span></div>';
+  }).join("");
+  const peak = heat.peak_hour != null
+    ? String(heat.peak_hour).padStart(2, "0") + ":00"
+    : "—";
+  return (
+    '<section class="panel">' + head +
+      '<div class="heatmap">' + cells + "</div>" +
+      '<div class="heat-labels"><span>00:00</span><span>06:00</span><span>12:00</span>' +
+        "<span>18:00</span><span>23:00</span></div>" +
+      '<p class="muted small">Peak hour: ' + peak + "</p>" +
+    "</section>"
+  );
+}
+
+function streaksBlock(streaks) {
+  const rows = (streaks || []).map((row) =>
+    '<div class="row"><span>' +
+      (row.avatar
+        ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />'
+        : "") +
+      escapeHtml(row.username || "") +
+    "</span><b>" + escapeHtml(row.days_text) + "</b></div>"
+  ).join("");
+  return (
+    '<section class="panel"><h3>Play streaks</h3>' +
+      (rows || '<p class="muted small">No streaks yet.</p>') +
+    "</section>"
+  );
 }
 
 function renderStats(data) {
@@ -495,7 +639,10 @@ function renderStats(data) {
       (timeline
         ? '<ul class="timeline">' + timeline + "</ul>"
         : '<p class="muted small">No sessions in the last 24 hours.</p>') +
-    "</section>";
+    "</section>" +
+
+    heatmapBlock(data.heatmap) +
+    streaksBlock(data.streaks);
 }
 
 async function loadStats() {

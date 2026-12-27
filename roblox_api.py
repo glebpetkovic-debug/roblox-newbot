@@ -76,11 +76,13 @@ PRESENCE_TYPES = {0: "offline", 1: "online", 2: "in_game", 3: "studio"}
 
 STATUS_HIDDEN = {
     "status": "hidden", "game": None, "place_id": None, "playing": None,
-    "game_instance_id": None, "universe_id": None, "auth_required": False,
+    "max_players": None, "game_instance_id": None, "universe_id": None,
+    "auth_required": False,
 }
 STATUS_UNAVAILABLE = {
     "status": "unknown", "game": None, "place_id": None, "playing": None,
-    "game_instance_id": None, "universe_id": None, "auth_required": False,
+    "max_players": None, "game_instance_id": None, "universe_id": None,
+    "auth_required": False,
 }
 # Roblox refuses presence without a login cookie. The card explains why.
 STATUS_NEEDS_COOKIE = dict(STATUS_UNAVAILABLE, auth_required=True)
@@ -279,7 +281,7 @@ class RobloxAPI:
     # ---------- games ----------
 
     def get_game(self, universe_id):
-        """Return {name, playing} or None when the game is not available."""
+        """Return {name, playing, max_players} or None when unavailable."""
         try:
             data = self._request(
                 "GET",
@@ -293,7 +295,78 @@ class RobloxAPI:
         if not games:
             return None
         game = games[0]
-        return {"name": game.get("name"), "playing": game.get("playing")}
+        return {
+            "name": game.get("name"),
+            "playing": game.get("playing"),
+            "max_players": _as_int(game.get("maxPlayers")),
+        }
+
+    def get_public_server(self, place_id, instance_id=None, pages=2):
+        """Exact server of a place: {playing, max_players, id} or None.
+
+        Without an instance id the first public page is used, which still
+        gives a good idea of how full the servers are.
+        """
+        place_id = _as_int(place_id)
+        if not place_id:
+            return None
+        instance_id = (str(instance_id).strip() if instance_id else "")
+        wanted = instance_id.lower()
+        fallback = None
+        cursor = None
+        for _ in range(max(1, int(pages))):
+            params = {"sortOrder": "Asc", "limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            try:
+                data = self._request(
+                    "GET",
+                    f"{GAMES_URL}/v1/games/{place_id}/servers/Public",
+                    params=params,
+                )
+            except RobloxAPIError as exc:
+                log.warning("Server list failed for %s: %s", place_id, exc)
+                return fallback
+            for server in (data or {}).get("data") or []:
+                info = {
+                    "id": server.get("id"),
+                    "playing": _as_int(server.get("playing")),
+                    "max_players": _as_int(server.get("maxPlayers")),
+                }
+                if fallback is None:
+                    fallback = info
+                if wanted and str(server.get("id") or "").lower() == wanted:
+                    return info
+            cursor = (data or {}).get("nextPageCursor")
+            if not cursor:
+                break
+        return fallback
+
+    def check_cookie(self):
+        """True when the cookie is valid, False when Roblox rejects it.
+
+        None means the answer is unknown (network problem, no cookie).
+        """
+        if not self.cookie:
+            return False
+        try:
+            resp = self.session.get(
+                f"{USERS_URL}/v1/users/authenticated",
+                timeout=self.timeout,
+                headers={"Cookie": f".ROBLOSECURITY={self.cookie}"},
+            )
+        except requests.RequestException as exc:
+            log.warning("Cookie check failed: %s", exc)
+            return None
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except ValueError:
+                return None
+            return bool((data or {}).get("id"))
+        if resp.status_code in (401, 403):
+            return False
+        return None
 
     # ---------- profile ----------
 
@@ -496,6 +569,7 @@ class RobloxAPI:
                 "game": None,
                 "place_id": None,
                 "playing": None,
+                "max_players": None,
                 "game_instance_id": None,
                 "universe_id": None,
             }
@@ -503,6 +577,7 @@ class RobloxAPI:
         universe_id = _as_int(presence.get("universeId") or presence.get("gameId"))
         game_name = presence.get("lastLocation")
         playing = None
+        max_players = None
         if universe_id:
             cache = game_cache if game_cache is not None else {}
             key = int(universe_id)
@@ -512,13 +587,18 @@ class RobloxAPI:
             if info:
                 game_name = info.get("name") or game_name
                 playing = info.get("playing")
+                max_players = info.get("max_players")
         return {
             "status": status,
             "game": game_name,
             "place_id": place_id,
             "playing": playing,
+            "max_players": max_players,
             "game_instance_id": str(instance_id).strip() if instance_id else None,
             "universe_id": universe_id,
+            "server_full": bool(
+                playing is not None and max_players and playing >= max_players
+            ),
         }
 
     def get_statuses(self, roblox_ids):

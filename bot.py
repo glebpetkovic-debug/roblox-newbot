@@ -14,13 +14,17 @@
 """
 
 import html
+import io
+import json
 import logging
 import os
 import threading
 import time
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 from telebot import TeleBot
+from telebot.apihelper import ApiTelegramException
 from telebot.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -31,7 +35,7 @@ from telebot.types import (
 
 import activity
 import roblox_api
-from database import DEFAULT_INTERVAL, TrackerDB
+from database import DEFAULT_INTERVAL, SQLiteBackend, TrackerDB
 from webserver import start_web_server
 
 load_dotenv()
@@ -46,6 +50,11 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "tracker.db")
 ENV_INTERVAL = int(os.getenv("DEFAULT_INTERVAL_SECONDS", str(DEFAULT_INTERVAL)))
 ROBLOX_COOKIE = os.getenv("ROBLOX_COOKIE", "").strip()
+
+# Radar: do not repeat the same "same server" notice too often.
+RADAR_COOLDOWN = int(os.getenv("RADAR_COOLDOWN_SECONDS", str(6 * 60 * 60)))
+# Cookie monitor: one check every 30 minutes.
+COOKIE_CHECK_SECONDS = int(os.getenv("COOKIE_CHECK_SECONDS", str(30 * 60)))
 
 # Port for the Mini App server: PORT (hosting), then WEBAPP_PORT, then 8000.
 WEBAPP_PORT = int(os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "8000")
@@ -397,18 +406,28 @@ def notify_text(user_id):
         lines.append("Режим: только избранные игры.")
     else:
         lines.append("Режим: все игры.")
+    tz = settings.get("tz_offset", 3)
     if settings["quiet_enabled"]:
         quiet_now = activity.in_quiet_hours(
-            settings["quiet_start"], settings["quiet_end"]
+            settings["quiet_start"], settings["quiet_end"], tz_offset=tz
         )
         line = (
-            f"Тихие часы: {settings['quiet_start']}–{settings['quiet_end']} (МСК)"
+            f"Тихие часы: {settings['quiet_start']}–{settings['quiet_end']} "
+            f"(UTC{tz:+d})"
         )
         lines.append(line + (", сейчас тихо." if quiet_now else "."))
         if quiet_now:
             lines.append("Уведомления копятся в истории, но в чат не приходят.")
     else:
         lines.append("Тихие часы: выключены.")
+    lines.append(f"Часовой пояс: UTC{tz:+d}.")
+    if settings.get("digest_enabled"):
+        lines.append(
+            f"Дайджест: каждый день около {settings.get('digest_hour', 20):02d}:00 "
+            f"(UTC{tz:+d})."
+        )
+    else:
+        lines.append("Дайджест: выключен (команда /digest работает всегда).")
 
     games = db.get_watch_games(user_id)
     lines.append("")
@@ -443,6 +462,13 @@ def notify_keyboard(user_id):
     keyboard.add(
         InlineKeyboardButton("🕘 Время тихих часов", callback_data="notif:time")
     )
+    keyboard.add(
+        InlineKeyboardButton("🌍 Часовой пояс", callback_data="notif:tz"),
+        InlineKeyboardButton(
+            "📅 Дайджест: вкл" if db.get_notify_settings(user_id).get("digest_enabled") else "📅 Дайджест: выкл",
+            callback_data="notif:digest",
+        ),
+    )
     for row in db.get_watch_games(user_id)[:10]:
         name = row.get("name") or f"place {row['place_id']}"
         keyboard.add(
@@ -468,13 +494,73 @@ def show_notify(chat_id, notice=None):
 
 def ask_quiet_time(message):
     settings = db.get_notify_settings(message.chat.id)
+    tz = settings.get("tz_offset", 3)
     bot.send_message(
         message.chat.id,
-        "Отправьте время тихих часов в формате 23:00-08:00 (по Москве).\n"
+        "Отправьте время тихих часов в формате 23:00-08:00 "
+        f"(ваш часовой пояс UTC{tz:+d}).\n"
         f"Сейчас: {settings['quiet_start']}–{settings['quiet_end']}.",
         reply_markup=main_menu(),
     )
     bot.register_next_step_handler(message, handle_quiet_input)
+
+
+def ask_timezone(message):
+    settings = db.get_notify_settings(message.chat.id)
+    tz = settings.get("tz_offset", 3)
+    bot.send_message(
+        message.chat.id,
+        "Отправьте смещение от UTC в часах, например +3 или -5.\n"
+        f"Сейчас: UTC{tz:+d}.",
+        reply_markup=main_menu(),
+    )
+    bot.register_next_step_handler(message, handle_timezone_input)
+
+
+def handle_timezone_input(message):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        handle_text(message)
+        return
+    raw = text.upper().replace("UTC", "").replace("Z", "").strip()
+    try:
+        offset = int(raw)
+    except ValueError:
+        send_menu(message.chat.id, "Нужно целое число часов, например +3.")
+        return
+    if offset < -12 or offset > 14:
+        send_menu(message.chat.id, "Смещение должно быть от -12 до +14.")
+        return
+    db.set_timezone(message.chat.id, offset)
+    show_notify(message.chat.id, f"Часовой пояс: UTC{offset:+d}.")
+
+
+def ask_digest_hour(message):
+    settings = db.get_notify_settings(message.chat.id)
+    bot.send_message(
+        message.chat.id,
+        "Отправьте час дайджеста от 0 до 23 (в вашем часовом поясе).\n"
+        f"Сейчас: {settings.get('digest_hour', 20):02d}:00.",
+        reply_markup=main_menu(),
+    )
+    bot.register_next_step_handler(message, handle_digest_hour_input)
+
+
+def handle_digest_hour_input(message):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        handle_text(message)
+        return
+    try:
+        hour = int(text)
+    except ValueError:
+        send_menu(message.chat.id, "Нужен час от 0 до 23, например 20.")
+        return
+    if hour < 0 or hour > 23:
+        send_menu(message.chat.id, "Час должен быть от 0 до 23.")
+        return
+    db.set_digest(message.chat.id, enabled=True, hour=hour)
+    show_notify(message.chat.id, f"Дайджест включён на {hour:02d}:00.")
 
 
 def handle_quiet_input(message):
@@ -519,7 +605,9 @@ def notify_allowed(settings, new, watch_ids):
     """Quiet hours and the watchlist decide if a notice may be sent."""
     settings = settings or {}
     if settings.get("quiet_enabled") and activity.in_quiet_hours(
-        settings.get("quiet_start"), settings.get("quiet_end")
+        settings.get("quiet_start"),
+        settings.get("quiet_end"),
+        tz_offset=settings.get("tz_offset", 3),
     ):
         return False
     if settings.get("watch_mode") == "watch":
@@ -586,6 +674,11 @@ def check_user(user_id, notify=True):
             except Exception as exc:  # Telegram может быть недоступен
                 log.warning("Не могу отправить уведомление в %s: %s", user_id, exc)
         results.append((friend["username"], new, text))
+    if notify and bot:
+        try:
+            notify_company(user_id)
+        except Exception:
+            log.exception("Радар упал для чата %s", user_id)
     return results
 
 
@@ -626,6 +719,252 @@ def check_avatar(user_id, friend, notify=True):
         except Exception as exc:
             log.warning("Не могу отправить смену аватара в %s: %s", user_id, exc)
     return text
+
+
+# ---------- company radar ----------
+
+def friend_rows(user_id):
+    """Friends as snapshot dicts, ready for activity.shared_servers."""
+    rows = []
+    for friend in db.get_friends(user_id):
+        rows.append(
+            {
+                "roblox_id": friend["roblox_id"],
+                "username": friend["username"],
+                "status": friend.get("last_status") or "unknown",
+                "game": friend.get("last_game"),
+                "place_id": friend.get("last_place_id"),
+                "game_instance_id": friend.get("last_game_instance_id"),
+                "playing": friend.get("last_playing"),
+                "max_players": friend.get("last_max_players"),
+            }
+        )
+    return rows
+
+
+def notify_company(user_id):
+    """Tell the chat when two or more friends are on the same server.
+
+    One message per server, not more often than RADAR_COOLDOWN.
+    """
+    settings = db.get_notify_settings(user_id)
+    if settings.get("quiet_enabled") and activity.in_quiet_hours(
+        settings.get("quiet_start"),
+        settings.get("quiet_end"),
+        tz_offset=settings.get("tz_offset", 3),
+    ):
+        return 0
+    groups = activity.shared_servers(friend_rows(user_id))
+    now = time.time()
+    sent = 0
+    for group in groups["servers"]:
+        key = "radar:{}:{}:{}".format(
+            int(user_id), group.get("place_id"), group.get("game_instance_id") or ""
+        )
+        try:
+            last = float(db.get_state(key) or 0)
+        except (TypeError, ValueError):
+            last = 0
+        if now - last < RADAR_COOLDOWN:
+            continue
+        names = ", ".join(
+            html.escape(friend["username"]) for friend in group["friends"]
+        )
+        text = f"🛰 {names} играют вместе в {html.escape(group.get('game') or 'игре')}."
+        if group.get("playing") is not None:
+            tail = f" Игроков: {format_number(group['playing'])}"
+            if group.get("max_players"):
+                tail += f" из {format_number(group['max_players'])}"
+            text += tail + "."
+        url = roblox_api.web_join_link(
+            group.get("place_id"), group.get("game_instance_id")
+        )
+        keyboard = InlineKeyboardMarkup()
+        if url:
+            keyboard.add(InlineKeyboardButton("🎮 Join Game", url=url))
+        try:
+            bot.send_message(
+                user_id,
+                text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=keyboard,
+            )
+        except Exception as exc:
+            log.warning("Радар не отправился в %s: %s", user_id, exc)
+            continue
+        db.set_state(key, now)
+        sent += 1
+    return sent
+
+
+def build_digest(user_id):
+    """Daily summary: time, top games and a leaderboard."""
+    settings = db.get_notify_settings(user_id)
+    rows = db.get_friends(user_id)
+    if not rows:
+        return None
+    ids = [row["roblox_id"] for row in rows]
+    names = {int(row["roblox_id"]): row["username"] for row in rows}
+    events = db.get_events_since(ids, hours=24)
+    data = activity.digest_lines(
+        events, names, tz_offset=settings.get("tz_offset", 3)
+    )
+    lines = [
+        "📅 Дайджест за сутки",
+        f"🎮 Всего в игре: {data['total_text']}",
+        f"🕹 Сессий: {format_number(data['sessions'])}",
+    ]
+    if data["top_games"]:
+        lines.append("Топ игр:")
+        for row in data["top_games"]:
+            lines.append(f"• {html.escape(row['game'] or '—')} — {row['text']}")
+    if data["leaderboard"]:
+        lines.append("Лидеры:")
+        for index, row in enumerate(data["leaderboard"], 1):
+            lines.append(
+                f"{index}. {html.escape(row['username'])} — {row['text']}"
+            )
+    if not data["total_seconds"]:
+        lines.append("За сутки никто не играл.")
+    return "\n".join(lines)
+
+
+def send_digest(chat_id):
+    text = build_digest(chat_id) or "Список пуст. Добавьте друга в бота."
+    bot.send_message(
+        chat_id,
+        text[:3900],
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+
+
+def digest_loop(stop_event, tick=60):
+    """Send the daily digest once per local day, at the chosen hour."""
+    sent = {}
+    log.info("Ежедневный дайджест запущен")
+    while not stop_event.is_set():
+        try:
+            now = datetime.now(timezone.utc)
+            for user_id in db.all_user_ids():
+                settings = db.get_notify_settings(user_id)
+                if not settings.get("digest_enabled"):
+                    continue
+                local = now.astimezone(
+                    activity.user_tz(settings.get("tz_offset", 3))
+                )
+                if local.hour != settings.get("digest_hour", 20):
+                    continue
+                key = local.date().isoformat()
+                if sent.get(user_id) == key:
+                    continue
+                sent[user_id] = key
+                send_digest(user_id)
+        except Exception:
+            log.exception("Дайджест упал")
+        stop_event.wait(tick)
+
+
+def cookie_alert_text():
+    return (
+        "🍪 ROBLOX_COOKIE больше не работает.\n"
+        "Обновите .ROBLOSECURITY в Render → Environment и перезапустите сервис.\n"
+        "Пока cookie не обновлён, статусы будут «недоступны»."
+    )
+
+
+def cookie_loop(stop_event, tick=COOKIE_CHECK_SECONDS):
+    """One alert when the cookie stops working, one log line when it is back."""
+    if not ROBLOX_COOKIE:
+        log.info("Монитор cookie выключен: ROBLOX_COOKIE пуст")
+        return
+    log.info("Монитор cookie запущен")
+    while not stop_event.is_set():
+        try:
+            valid = api.check_cookie()
+            state = db.get_state("cookie_alert")
+            if valid is False and state != "sent":
+                text = cookie_alert_text()
+                for user_id in db.all_user_ids():
+                    try:
+                        bot.send_message(user_id, text)
+                    except Exception as exc:
+                        log.warning("Алерт cookie не ушёл в %s: %s", user_id, exc)
+                db.set_state("cookie_alert", "sent")
+                log.warning("ROBLOX_COOKIE отклонён Roblox")
+            elif valid is True and state == "sent":
+                db.set_state("cookie_alert", "")
+                log.info("ROBLOX_COOKIE снова работает")
+        except Exception:
+            log.exception("Проверка cookie упала")
+        stop_event.wait(tick)
+
+
+# ---------- backup ----------
+
+def send_backup(message):
+    """Send the whole database as a JSON file."""
+    try:
+        text = db.backup_json()
+    except Exception as exc:
+        log.exception("Бэкап не собрался")
+        send_menu(
+            message.chat.id, f"Не удалось собрать бэкап: {html.escape(str(exc))}."
+        )
+        return
+    stream = io.BytesIO(text.encode("utf-8"))
+    name = "tracker-backup-{}.json".format(
+        datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    )
+    stream.name = name
+    bot.send_document(
+        message.chat.id,
+        stream,
+        visible_file_name=name,
+        caption="Бэкап базы. Сохраните файл в надёжном месте.",
+    )
+
+
+def ask_restore(message):
+    bot.send_message(
+        message.chat.id,
+        "Отправьте JSON-файл бэкапа (его выдаёт команда /backup).",
+        reply_markup=main_menu(),
+    )
+
+
+def restore_backup(message):
+    """Load a JSON backup. Existing rows stay as they are."""
+    document = getattr(message, "document", None)
+    if not document:
+        if (message.text or "").strip() in MENU_LABELS:
+            handle_text(message)
+            return
+        send_menu(message.chat.id, "Нужен файл .json.")
+        return
+    name = (document.file_name or "").lower()
+    if not name.endswith(".json"):
+        send_menu(message.chat.id, "Нужен файл .json.")
+        return
+    try:
+        info = bot.get_file(document.file_id)
+        raw = bot.download_file(info.file_path)
+        data = json.loads(raw.decode("utf-8"))
+        written = db.import_state(data)
+    except Exception as exc:
+        log.exception("Бэкап не восстановился")
+        send_menu(
+            message.chat.id,
+            f"Не удалось восстановить базу: {html.escape(str(exc))}.",
+        )
+        return
+    total = sum(written.values())
+    send_menu(
+        message.chat.id,
+        f"Бэкап загружен: строк {format_number(total)}. "
+        "Записи, которые уже были, не изменились.",
+    )
 
 
 def checker_loop(stop_event, tick=20):
@@ -927,6 +1266,12 @@ def handle_text(message):
         show_notify(message.chat.id)
     elif text == MENU_MINI:
         show_mini_app(message)
+    elif text == "/digest":
+        send_digest(message.chat.id)
+    elif text == "/backup":
+        send_backup(message)
+    elif text == "/restore":
+        ask_restore(message)
     else:
         send_menu(message.chat.id, "Пользуйтесь кнопками ниже.")
 
@@ -981,6 +1326,17 @@ def handle_callback(call):
         elif value == "time":
             bot.answer_callback_query(call.id, "Укажите время.")
             ask_quiet_time(call.message)
+        elif value == "tz":
+            bot.answer_callback_query(call.id, "Укажите часовой пояс.")
+            ask_timezone(call.message)
+        elif value == "digest":
+            current = db.get_notify_settings(chat_id)["digest_enabled"]
+            state = db.set_digest(chat_id, enabled=not current)
+            bot.answer_callback_query(
+                call.id,
+                "Дайджест включён." if state["enabled"] else "Дайджест выключен.",
+            )
+            show_notify(chat_id)
         else:
             bot.answer_callback_query(call.id, "Неизвестная настройка.")
     elif action == "watch" and roblox_id:
@@ -1003,16 +1359,47 @@ def handle_callback(call):
 
 # ---------- startup ----------
 
-def start_checker():
+def start_worker(target, name):
     stop_event = threading.Event()
     thread = threading.Thread(
-        target=checker_loop,
+        target=target,
         args=(stop_event,),
-        name="roblox-checker",
+        name=name,
         daemon=True,
     )
     thread.start()
     return stop_event
+
+
+def start_checker():
+    return start_worker(checker_loop, "roblox-checker")
+
+
+def polling_loop():
+    """Poll Telegram. A 409 from a second bot copy is not fatal: back off."""
+    delay = 10
+    while True:
+        try:
+            bot.infinity_polling(
+                allowed_updates=["message", "callback_query"], timeout=30
+            )
+            return
+        except ApiTelegramException as exc:
+            code = getattr(exc, "error_code", None)
+            if code == 409:
+                log.warning(
+                    "Telegram 409 Conflict: этот бот уже запущен в другом месте. "
+                    "Повтор через %s с.",
+                    delay,
+                )
+            else:
+                log.warning("Telegram вернул ошибку %s: %s", code, exc)
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
+        except Exception:
+            log.exception("Polling упал. Повтор через %s с.", delay)
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
 
 
 def main():
@@ -1023,7 +1410,15 @@ def main():
             "BOT_TOKEN не задан. Скопируйте .env.example в .env и добавьте токен."
         )
 
-    db = TrackerDB(DB_PATH).init_db()
+    try:
+        db = TrackerDB(DB_PATH).init_db()
+    except Exception:
+        log.exception(
+            "Основное хранилище недоступно. Переключаюсь на SQLite (%s).", DB_PATH
+        )
+        db = TrackerDB(DB_PATH, backend=SQLiteBackend(DB_PATH)).init_db()
+    log.info("Хранилище: %s", getattr(db, "name", "sqlite"))
+
     api = roblox_api.RobloxAPI(cookie=ROBLOX_COOKIE)
     bot = TeleBot(BOT_TOKEN)
 
@@ -1036,6 +1431,7 @@ def main():
     bot.register_message_handler(handle_start, commands=["start"])
     bot.register_message_handler(handle_help, commands=["help"])
     bot.register_message_handler(handle_text, content_types=["text"])
+    bot.register_message_handler(restore_backup, content_types=["document"])
     bot.register_callback_query_handler(handle_callback, func=lambda call: True)
 
     log.info("Бот запущен. База: %s", DB_PATH)
@@ -1054,7 +1450,9 @@ def main():
         )
 
     start_checker()
-    bot.infinity_polling(allowed_updates=["message", "callback_query"], timeout=30)
+    start_worker(digest_loop, "digest")
+    start_worker(cookie_loop, "roblox-cookie")
+    polling_loop()
 
 
 if __name__ == "__main__":
