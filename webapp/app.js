@@ -44,10 +44,31 @@ const I18N = {
     place_or_link: "Place ID or Roblox link",
     server_id_optional: "Server ID (optional)",
     invite_go: "Generate",
-    friend_watch_title: "Friend List Watcher",
-    friend_watch_desc: "The bot compares friend counts of tracked players every 30 minutes.",
-    friend_watch_go: "Show friend counts",
-    friend_watch_hint: "Press the button to load the list.",
+    my_account_title: "My Roblox account",
+    my_account_desc: "Link your Roblox ID or name to pick your games without typing place IDs.",
+    roblox_id_or_name: "Roblox ID or name",
+    save: "Save",
+    my_passport: "My Passport",
+    account_linked: "Linked: {name}",
+    account_not_linked: "No Roblox account linked yet.",
+    link_saved: "Roblox account saved.",
+    link_removed: "Roblox account removed.",
+    link_fail: "Could not save the Roblox account: ",
+    enter_roblox: "Enter your Roblox ID or name first.",
+    my_games_favorites: "Favorite games",
+    my_games_created: "Created games",
+    my_games_friends: "Friends are playing",
+    no_games_yet: "No games yet. Link your account above.",
+    load_games_fail: "Could not load your games: ",
+    game_pick: "Pick a game",
+    updates_title: "Game updates",
+    updates_empty: "No game updates yet.",
+    load_updates_fail: "Could not load game updates: ",
+    details: "Details",
+    slot: "Slot",
+    item: "Item",
+    price_off_sale: "Off-sale",
+    price_hidden: "Hidden",
     place_watch_title: "Place Update Watcher",
     place_watch_desc: "Get a push when the game itself updates, and when a friend joins it.",
     place_watch_go: "Watch place",
@@ -230,10 +251,31 @@ const I18N = {
     place_or_link: "ID места или ссылка Roblox",
     server_id_optional: "ID сервера (необязательно)",
     invite_go: "Создать",
-    friend_watch_title: "Наблюдение за друзьями",
-    friend_watch_desc: "Бот сверяет число друзей отслеживаемых игроков каждые 30 минут.",
-    friend_watch_go: "Показать число друзей",
-    friend_watch_hint: "Нажмите кнопку, чтобы загрузить список.",
+    my_account_title: "Мой аккаунт Roblox",
+    my_account_desc: "Привяжите свой ID или ник Roblox, чтобы выбирать игры без ручного ввода ID.",
+    roblox_id_or_name: "ID или ник Roblox",
+    save: "Сохранить",
+    my_passport: "Мой паспорт",
+    account_linked: "Привязан: {name}",
+    account_not_linked: "Аккаунт Roblox пока не привязан.",
+    link_saved: "Аккаунт Roblox сохранён.",
+    link_removed: "Аккаунт Roblox убран.",
+    link_fail: "Не удалось сохранить аккаунт Roblox: ",
+    enter_roblox: "Сначала введите ID или ник Roblox.",
+    my_games_favorites: "Избранные игры",
+    my_games_created: "Созданные игры",
+    my_games_friends: "Играют друзья",
+    no_games_yet: "Игр пока нет. Привяжите аккаунт выше.",
+    load_games_fail: "Не удалось загрузить ваши игры: ",
+    game_pick: "Выбрать игру",
+    updates_title: "Обновления игр",
+    updates_empty: "Обновлений игр пока нет.",
+    load_updates_fail: "Не удалось загрузить обновления игр: ",
+    details: "Подробности",
+    slot: "Слот",
+    item: "Предмет",
+    price_off_sale: "Не в продаже",
+    price_hidden: "Скрыто",
     place_watch_title: "Наблюдение за обновлениями",
     place_watch_desc: "Уведомление, когда игра обновилась или друг зашёл в неё.",
     place_watch_go: "Следить за местом",
@@ -436,7 +478,6 @@ let allFriends = [];
 let lastFriend = null;
 let lastRadar = null;
 let lastAdmin = null;
-let lastFriendWatch = null;
 let filterMode = "all";
 let searchText = "";
 let currentView = "friends";
@@ -568,6 +609,7 @@ function switchView(view) {
   } else if (view === "tools") {
     subtitle.textContent = t("subtitle_tools");
     loadPlaceWatch();
+    loadMyGames();
   } else if (view === "admin") {
     subtitle.textContent = t("subtitle_admin");
     loadAdmin();
@@ -759,7 +801,9 @@ function accountAge(created) {
 }
 
 function priceLabel(item) {
-  if (item.price === 0) return t("price_free");
+  if (item.price_status === "free" || item.price === 0) return t("price_free");
+  if (item.price_status === "off_sale") return t("price_off_sale");
+  if (item.price_status === "hidden") return t("price_hidden");
   if (item.price != null) return fmt(item.price) + " R$";
   return t("price_unknown");
 }
@@ -903,9 +947,9 @@ function renderFriend(friend) {
 
     '<section class="panel">' +
       "<h3>" + t("avatar_inspector") + "</h3>" +
+      '<div class="outfit-total"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
       (wearing
-        ? '<div class="inspector" id="inspector"></div>' +
-          '<p class="muted small">' + t("skin_cost", { cost: fmt(friend.skin_cost || 0), items: fmt(friend.skin_items || 0) }) + "</p>"
+        ? '<div class="inspector" id="inspector"></div>'
         : '<p class="muted small">' + t("item_unavailable") + "</p>") +
     "</section>" +
 
@@ -982,7 +1026,7 @@ function renderFriend(friend) {
   }
 
   if (el("inspector") && (friend.wearing || []).length) {
-    paintInspector(friend, 0);
+    paintInspector(friend);
   }
 
   // Avatar view switcher: full body or headshot.
@@ -1028,49 +1072,111 @@ async function loadFriend(id) {
   }
 }
 
-function paintInspector(friend, index) {
+// Where a slot sits on the avatar, as a fraction of its height.
+function inspectorZone(slot) {
+  const key = String(slot || "").toLowerCase();
+  if (/(hat|hair|face|head|neck|accessor)/.test(key)) return 0.12;
+  if (/(waist|back|front|shoulder)/.test(key)) return 0.42;
+  if (/(shirt|pants|t-shirt|tshirt|body|package|dress)/.test(key)) return 0.58;
+  return 0.5;
+}
+
+// Cards of the worn items sit above the avatar, with a line to each zone.
+function paintInspector(friend) {
   const items = friend.wearing || [];
   const box = el("inspector");
   if (!box || !items.length) return;
-  const at = ((index % items.length) + items.length) % items.length;
-  const item = items[at];
+  const cards = items.map((item, index) => {
+    const slot = item.slot
+      ? t("slot") + ": " + escapeHtml(item.slot)
+      : t("item") + " " + fmt(item.id);
+    return (
+      '<div class="inspector-card" data-index="' + index + '">' +
+        '<div class="inspector-card-name">' + escapeHtml(item.name || "item " + item.id) + "</div>" +
+        '<div class="muted small">' + slot + "</div>" +
+        '<div class="inspector-card-price">' + escapeHtml(priceLabel(item)) + "</div>" +
+      "</div>"
+    );
+  }).join("");
   box.innerHTML =
-    '<button class="chip inspector-arrow" type="button" data-step="-1" aria-label="' + t("previous_item") + '">‹</button>' +
-    '<div class="inspector-figure">' +
-      '<svg class="inspector-pointer" viewBox="0 0 34 30" aria-hidden="true">' +
-        '<path d="M2 15 H20" />' +
-        '<path d="M14 9 L20 15 L14 21" />' +
-        '<circle cx="3" cy="15" r="2.4" />' +
-      "</svg>" +
-    "</div>" +
-    '<div class="inspector-body">' +
-      "<b>" + escapeHtml(item.name || "item " + item.id) + "</b>" +
-      '<div class="muted small">' + t("asset_id", { id: fmt(item.id) }) +
-        " · " + escapeHtml(priceLabel(item)) + "</div>" +
-      '<div class="muted small">' + t("item_of", { at: fmt(at + 1), total: fmt(items.length) }) + "</div>" +
-    "</div>" +
-    '<button class="chip inspector-arrow" type="button" data-step="1" aria-label="' + t("next_item") + '">›</button>';
-  box.querySelectorAll(".inspector-arrow").forEach((button) => {
-    button.addEventListener("click", () => {
-      paintInspector(friend, at + Number(button.dataset.step));
+    '<svg class="inspector-lines" aria-hidden="true"></svg>' +
+    '<div class="inspector-cards">' + cards + "</div>" +
+    '<div class="inspector-stage"><img class="inspector-avatar" alt="" src="' +
+      escapeHtml(friend.avatar_full || friend.avatar_headshot || "") + '" /></div>';
+
+  const svg = box.querySelector(".inspector-lines");
+  const avatar = box.querySelector(".inspector-avatar");
+  if (!svg || !avatar) return;
+
+  const draw = () => {
+    const base = box.getBoundingClientRect();
+    const img = avatar.getBoundingClientRect();
+    if (!base.width || !img.width) return;
+    const w = Math.round(base.width);
+    const h = Math.round(base.height);
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    svg.setAttribute("width", w);
+    svg.setAttribute("height", h);
+    const parts = [];
+    items.forEach((item, index) => {
+      const card = box.querySelector('.inspector-card[data-index="' + index + '"]');
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      const x1 = rect.left - base.left + rect.width / 2;
+      const y1 = rect.bottom - base.top;
+      const spread = items.length > 1 ? index / (items.length - 1) : 0.5;
+      const x2 = img.left - base.left + img.width * (0.24 + 0.52 * spread);
+      const y2 = img.top - base.top + img.height * inspectorZone(item.slot);
+      const mid = y1 + Math.max(8, (y2 - y1) / 2);
+      parts.push(
+        '<path d="M' + x1.toFixed(1) + " " + y1.toFixed(1) +
+        " L" + x1.toFixed(1) + " " + mid.toFixed(1) +
+        " L" + x2.toFixed(1) + " " + mid.toFixed(1) +
+        " L" + x2.toFixed(1) + " " + y2.toFixed(1) + '" />'
+      );
+      parts.push('<circle cx="' + x2.toFixed(1) + '" cy="' + y2.toFixed(1) + '" r="3" />');
     });
-  });
+    svg.innerHTML = parts.join("");
+  };
+
+  draw();
+  requestAnimationFrame(draw);
+  if (!avatar.complete) avatar.addEventListener("load", draw);
+}
+
+// Telegram calls fail outside the Telegram client. Never let that break a flow.
+function showNote(text) {
+  try {
+    if (tg && tg.showAlert) tg.showAlert(text);
+  } catch (err) {
+    // Not inside Telegram: the note is not needed.
+  }
 }
 
 function shareOrCopy(text) {
-  const done = (ok) => {
-    const note = ok ? t("copied") : t("copy_failed");
-    if (tg && tg.showAlert) tg.showAlert(note);
-  };
+  const done = (ok) => showNote(ok ? t("copied") : t("copy_failed"));
   if (!text) {
-    if (tg && tg.showAlert) tg.showAlert(t("nothing_share"));
+    showNote(t("nothing_share"));
     return;
+  }
+  // Inside Telegram, hand the text to the share sheet.
+  if (tg && tg.openTelegramLink) {
+    try {
+      const cut = text.length > 900 ? text.slice(0, 900) + "…" : text;
+      tg.openTelegramLink(
+        "https://t.me/share/url?url=" + encodeURIComponent(cut.slice(0, 200)) +
+        "&text=" + encodeURIComponent(cut)
+      );
+      return;
+    } catch (err) {
+      // Fall through to the clipboard.
+    }
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
     return;
   }
-  if (tg && tg.showAlert) tg.showAlert(t("copy_unavailable"));
+  showNote(t("copy_unavailable"));
 }
 
 function slotBadge(item) {
@@ -1331,6 +1437,7 @@ async function loadStats() {
   try {
     statsData = await fetchJson(apiUrl("/api/stats"));
     renderStats(statsData);
+    loadUpdates();
   } catch (err) {
     el("stats-body").innerHTML = "";
     showError(t("load_activity_fail") + err.message);
@@ -1471,32 +1578,152 @@ el("watch-go").addEventListener("click", () => {
   savePlaceWatch(place, false);
 });
 
-function renderFriendWatch(data) {
-  lastFriendWatch = data;
-  const rows = (data.friends || []).map((row) => {
-    let mark = "";
-    if (row.change > 0) mark = " (+" + fmt(row.change) + ")";
-    else if (row.change < 0) mark = " (−" + fmt(Math.abs(row.change)) + ")";
-    return (
-      '<div class="row"><span>' + escapeHtml(row.username) +
-      "</span><b>" + (row.friends != null ? fmt(row.friends) + mark : "—") + "</b></div>"
-    );
-  }).join("");
-  el("friend-watch-body").innerHTML = rows || '<p class="muted small">' + t("no_friends") + "</p>";
+/* ---------- Tools: games of the linked account ---------- */
+
+let lastGames = null;
+let lastUpdates = null;
+
+function gameChip(item) {
+  return (
+    '<button class="game-chip" type="button" data-place="' + item.place_id + '">' +
+      '<span class="game-chip-name">' + escapeHtml(item.name || "place " + item.place_id) + "</span>" +
+      '<span class="game-chip-id">ID ' + fmt(item.place_id) + "</span>" +
+    "</button>"
+  );
 }
 
-async function loadFriendWatch() {
-  el("friend-watch-body").innerHTML =
-    '<p class="muted small">' + t("loading_counts") + "</p>";
+function gameGroup(title, items) {
+  if (!items || !items.length) return "";
+  return (
+    '<div class="game-group"><span class="muted small">' + escapeHtml(title) + "</span>" +
+      '<div class="game-chip-row">' + items.map(gameChip).join("") + "</div>" +
+    "</div>"
+  );
+}
+
+function renderAccount(data) {
+  const box = el("my-account-body");
+  if (box) {
+    const name = data.roblox_name
+      ? "@" + data.roblox_name
+      : data.roblox_user_id
+        ? "ID " + fmt(data.roblox_user_id)
+        : "";
+    box.textContent = name
+      ? t("account_linked", { name: name })
+      : t("account_not_linked");
+  }
+  const passport = el("my-passport");
+  if (passport) passport.disabled = !data.roblox_user_id;
+}
+
+function renderGames(data) {
+  lastGames = data;
+  const groups =
+    gameGroup(t("my_games_favorites"), data.favorites) +
+    gameGroup(t("my_games_created"), data.created) +
+    gameGroup(t("my_games_friends"), data.friends);
+  const html = groups
+    ? '<div class="game-pick"><span class="muted small">' + t("game_pick") + "</span>" + groups + "</div>"
+    : '<p class="muted small">' + t("no_games_yet") + "</p>";
+
+  ["finder-games", "invite-games", "watch-games"].forEach((boxId) => {
+    const box = el(boxId);
+    if (!box) return;
+    box.innerHTML = html;
+    box.querySelectorAll(".game-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const place = chip.dataset.place;
+        if (boxId === "finder-games") {
+          el("finder-place").value = place;
+          loadServers();
+        } else if (boxId === "invite-games") {
+          el("invite-place").value = place;
+          makeInvite();
+        } else {
+          el("watch-place").value = place;
+          savePlaceWatch(place, false);
+        }
+      });
+    });
+  });
+  renderAccount(data);
+}
+
+async function loadMyGames() {
+  if (!userId && !initData) return;
   try {
-    renderFriendWatch(await fetchJson(apiUrl("/api/friend-watch")));
+    renderGames(await fetchJson(apiUrl("/api/my-games")));
   } catch (err) {
-    el("friend-watch-body").innerHTML = "";
-    showError(t("load_counts_fail") + err.message);
+    showError(t("load_games_fail") + err.message);
   }
 }
 
-el("friend-watch-go").addEventListener("click", loadFriendWatch);
+async function saveMyRoblox() {
+  const raw = (el("my-roblox").value || "").trim();
+  if (!raw) {
+    showError(t("enter_roblox"));
+    return;
+  }
+  try {
+    await fetchJson(apiUrl("/api/link"), { method: "POST", body: { roblox: raw } });
+    el("my-roblox").value = "";
+    await loadMyGames();
+    showNote(t("link_saved"));
+  } catch (err) {
+    showError(t("link_fail") + err.message);
+  }
+}
+
+el("my-roblox-go").addEventListener("click", saveMyRoblox);
+el("my-passport").addEventListener("click", () => {
+  const id = lastGames && lastGames.roblox_user_id;
+  if (id) openDetail(id);
+});
+
+/* ---------- Activity: game update events ---------- */
+
+function updateItem(event) {
+  const details = event.details
+    ? '<details class="update-details"><summary>' + t("details") + "</summary>" +
+      '<pre class="update-text">' + escapeHtml(event.details) + "</pre></details>"
+    : "";
+  const join = event.web_join_url
+    ? '<a class="btn ghost" href="' + escapeHtml(event.web_join_url) +
+      '" target="_blank" rel="noopener">' + t("join_game") + "</a>"
+    : "";
+  return (
+    '<div class="update-item">' +
+      '<div class="row"><b>' + escapeHtml(event.name || "Game") + "</b>" +
+        '<span class="muted small">ID ' + fmt(event.place_id) + "</span></div>" +
+      '<div class="muted small">' + escapeHtml(event.summary || "") + "</div>" +
+      details +
+      '<div class="actions">' + join + "</div>" +
+    "</div>"
+  );
+}
+
+function renderUpdates(data) {
+  lastUpdates = data;
+  const box = el("updates-body");
+  if (!box) return;
+  const rows = (data.events || []).map(updateItem).join("");
+  box.innerHTML =
+    '<section class="panel"><h3>' + t("updates_title") + "</h3>" +
+      (rows || '<p class="muted small">' + t("updates_empty") + "</p>") +
+    "</section>";
+}
+
+async function loadUpdates() {
+  if (!userId && !initData) return;
+  try {
+    renderUpdates(await fetchJson(apiUrl("/api/updates")));
+  } catch (err) {
+    const box = el("updates-body");
+    if (box) box.innerHTML = "";
+    showError(t("load_updates_fail") + err.message);
+  }
+}
 
 /* ---------- Admin: owner only ---------- */
 
@@ -1596,9 +1823,8 @@ function setLanguage(next) {
     else if (currentView === "radar" && lastRadar) renderRadar(lastRadar);
     else if (currentView === "admin" && lastAdmin) renderAdmin(lastAdmin);
   }
-  if (currentView === "tools") {
-    if (lastFriendWatch) renderFriendWatch(lastFriendWatch);
-  }
+  if (currentView === "tools" && lastGames) renderGames(lastGames);
+  if (currentView === "stats" && lastUpdates) renderUpdates(lastUpdates);
   clearError();
 }
 

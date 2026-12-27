@@ -70,6 +70,7 @@
         <span class="muted small" id="stats-scope" data-i18n="stats_scope">Last 24 hours</span>
         <button class="chip" id="stats-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
       </div>
+      <div id="updates-body"></div>
       <div class="filters" id="stats-filters">
         <button class="chip filter active" type="button" data-stats="all" data-i18n="filter_all">All</button>
         <button class="chip filter" type="button" data-stats="squads" data-i18n="filter_squads">Squads</button>
@@ -83,6 +84,17 @@
 
     <section id="tools" class="view hidden">
       <section class="panel">
+        <h3 data-i18n="my_account_title">My Roblox account</h3>
+        <p class="muted small" data-i18n="my_account_desc">Link your Roblox ID or name to pick your games without typing place IDs.</p>
+        <div class="form-row">
+          <input id="my-roblox" class="search" type="text" placeholder="Roblox ID or name" autocomplete="off" data-i18n-placeholder="roblox_id_or_name" />
+          <button class="chip" id="my-roblox-go" type="button" data-i18n="save">Save</button>
+          <button class="chip" id="my-passport" type="button" data-i18n="my_passport">My Passport</button>
+        </div>
+        <div id="my-account-body" class="muted small"></div>
+      </section>
+
+      <section class="panel">
         <h3 data-i18n="finder_title">Server Finder</h3>
         <p class="muted small" data-i18n="finder_desc">Search public servers of a place. Asc shows the emptiest servers, Desc the fullest.</p>
         <div class="form-row">
@@ -93,6 +105,7 @@
           </select>
           <button class="chip" id="finder-go" type="button" data-i18n="finder_go">Find servers</button>
         </div>
+        <div class="game-chips" id="finder-games"></div>
         <div id="finder-body"><p class="muted small" data-i18n="finder_hint">Enter a place ID to list servers.</p></div>
       </section>
 
@@ -104,14 +117,8 @@
           <input id="invite-instance" class="search" type="text" placeholder="Server ID (optional)" autocomplete="off" data-i18n-placeholder="server_id_optional" />
           <button class="chip" id="invite-go" type="button" data-i18n="invite_go">Generate</button>
         </div>
+        <div class="game-chips" id="invite-games"></div>
         <div id="invite-body"></div>
-      </section>
-
-      <section class="panel">
-        <h3 data-i18n="friend_watch_title">Friend List Watcher</h3>
-        <p class="muted small" data-i18n="friend_watch_desc">The bot compares friend counts of tracked players every 30 minutes.</p>
-        <button class="chip" id="friend-watch-go" type="button" data-i18n="friend_watch_go">Show friend counts</button>
-        <div id="friend-watch-body"><p class="muted small" data-i18n="friend_watch_hint">Press the button to load the list.</p></div>
       </section>
 
       <section class="panel">
@@ -121,6 +128,7 @@
           <input id="watch-place" class="search" type="text" inputmode="numeric" placeholder="Place ID" autocomplete="off" data-i18n-placeholder="place_id" />
           <button class="chip" id="watch-go" type="button" data-i18n="place_watch_go">Watch place</button>
         </div>
+        <div class="game-chips" id="watch-games"></div>
         <div id="watch-body"><p class="muted small" data-i18n="place_watch_hint">No watched places yet.</p></div>
       </section>
     </section>

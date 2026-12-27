@@ -17,6 +17,8 @@ Tables:
   watch_games    - games that always send a notification
   known_games    - place id to game name, seen by the bot
   bot_state      - small key/value flags (cookie alert, digest sent)
+  place_snapshots - last known name, description, updated stamp and badges
+  place_events   - game update events for the Activity feed
 """
 
 import base64
@@ -41,7 +43,8 @@ TABLES = (
     "bot_state",
     "users",
     "place_watchers",
-    "friend_counts",
+    "place_snapshots",
+    "place_events",
 )
 
 SCHEMA = """
@@ -87,7 +90,9 @@ CREATE TABLE IF NOT EXISTS user_settings (
     quiet_end     TEXT    NOT NULL DEFAULT '08:00',
     tz_offset     INTEGER NOT NULL DEFAULT 3,
     digest_enabled INTEGER NOT NULL DEFAULT 0,
-    digest_hour   INTEGER NOT NULL DEFAULT 20
+    digest_hour   INTEGER NOT NULL DEFAULT 20,
+    roblox_user_id INTEGER,
+    roblox_name   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS watch_games (
@@ -118,13 +123,6 @@ CREATE TABLE IF NOT EXISTS users (
     last_seen  TEXT
 );
 
-CREATE TABLE IF NOT EXISTS friend_counts (
-    roblox_id  INTEGER PRIMARY KEY,
-    friends    INTEGER,
-    previous   INTEGER,
-    updated_at TEXT
-);
-
 CREATE TABLE IF NOT EXISTS place_watchers (
     user_id      INTEGER NOT NULL,
     place_id     INTEGER NOT NULL,
@@ -133,15 +131,31 @@ CREATE TABLE IF NOT EXISTS place_watchers (
     added_at     TEXT,
     PRIMARY KEY (user_id, place_id)
 );
+
+CREATE TABLE IF NOT EXISTS place_snapshots (
+    place_id    INTEGER PRIMARY KEY,
+    universe_id INTEGER,
+    name        TEXT,
+    description TEXT,
+    updated     TEXT,
+    badges      TEXT,
+    checked_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS place_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    place_id   INTEGER NOT NULL,
+    name       TEXT,
+    summary    TEXT,
+    details    TEXT,
+    created_at TEXT
+);
 """
 
 # PostgreSQL needs a real sequence for the auto number column.
-SCHEMA_PG = (
-    SCHEMA.replace(
-        "id        INTEGER PRIMARY KEY AUTOINCREMENT",
-        "id        BIGSERIAL PRIMARY KEY",
-    )
-    .replace("CREATE INDEX IF NOT EXISTS idx_history_player", "CREATE INDEX IF NOT EXISTS idx_history_player")
+SCHEMA_PG = SCHEMA.replace(
+    "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
 )
 SCHEMA_PG += """
 CREATE INDEX IF NOT EXISTS idx_history_player
@@ -171,11 +185,23 @@ MIGRATIONS = (
     ("user_settings", "tz_offset", "INTEGER NOT NULL DEFAULT 3"),
     ("user_settings", "digest_enabled", "INTEGER NOT NULL DEFAULT 0"),
     ("user_settings", "digest_hour", "INTEGER NOT NULL DEFAULT 20"),
+    ("user_settings", "roblox_user_id", "INTEGER"),
+    ("user_settings", "roblox_name", "TEXT"),
 )
 
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _row_value(row, name, default=None):
+    """One column of a sqlite3.Row or a dict, or the default."""
+    try:
+        if hasattr(row, "keys"):
+            return row[name] if name in row.keys() else default
+        return row.get(name, default)
+    except (KeyError, IndexError, TypeError):
+        return default
 
 
 # ---------- result objects ----------
@@ -698,6 +724,8 @@ class TrackerDB:
                 "tz_offset": 3,
                 "digest_enabled": False,
                 "digest_hour": 20,
+                "roblox_user_id": None,
+                "roblox_name": None,
             }
         return {
             "watch_mode": row["watch_mode"] or "all",
@@ -707,6 +735,8 @@ class TrackerDB:
             "tz_offset": int(row["tz_offset"] if row["tz_offset"] is not None else 3),
             "digest_enabled": bool(row["digest_enabled"]),
             "digest_hour": int(row["digest_hour"] if row["digest_hour"] is not None else 20),
+            "roblox_user_id": _row_value(row, "roblox_user_id"),
+            "roblox_name": _row_value(row, "roblox_name"),
         }
 
     def _ensure_settings(self, con, user_id):
@@ -943,43 +973,20 @@ class TrackerDB:
             )
         return result
 
-    # ---------- friend list watcher ----------
-
-    def get_friend_count(self, roblox_id):
+    def set_roblox_link(self, user_id, roblox_id, name=None):
+        """Remember the own Roblox account of a chat."""
         with self._connect() as con:
-            row = con.execute(
-                "SELECT friends FROM friend_counts WHERE roblox_id = ?",
-                (int(roblox_id),),
-            ).fetchone()
-        return int(row["friends"]) if row and row["friends"] is not None else None
-
-    def save_friend_count(self, roblox_id, friends):
-        """Store the new count. Return the old one (None on first save)."""
-        old = self.get_friend_count(roblox_id)
-        with self._connect() as con:
+            self._ensure_settings(con, user_id)
             con.execute(
-                "INSERT INTO friend_counts "
-                "(roblox_id, friends, previous, updated_at) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (roblox_id) DO UPDATE SET "
-                "friends = excluded.friends, previous = friend_counts.friends, "
-                "updated_at = excluded.updated_at",
-                (int(roblox_id), int(friends), old, now_iso()),
+                "UPDATE user_settings SET roblox_user_id = ?, roblox_name = ? "
+                "WHERE user_id = ?",
+                (
+                    None if roblox_id is None else int(roblox_id),
+                    name,
+                    int(user_id),
+                ),
             )
-        return old
-
-    def friend_count_rows(self, roblox_ids):
-        """{roblox_id: {friends, previous, updated_at}} for a list of ids."""
-        ids = [int(rid) for rid in roblox_ids]
-        if not ids:
-            return {}
-        with self._connect() as con:
-            rows = con.execute("SELECT * FROM friend_counts").fetchall()
-        return {
-            int(row["roblox_id"]): dict(row)
-            for row in rows
-            if int(row["roblox_id"]) in ids
-        }
+        return self.get_notify_settings(user_id)
 
     # ---------- place update watchers ----------
 
@@ -1032,6 +1039,77 @@ class TrackerDB:
 
     def place_watch_ids(self, user_id):
         return {int(row["place_id"]) for row in self.get_place_watchers(user_id)}
+
+    # ---------- place snapshots and update events ----------
+
+    def get_place_snapshot(self, place_id):
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM place_snapshots WHERE place_id = ?",
+                (int(place_id),),
+            ).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        try:
+            data["badges"] = json.loads(data.get("badges") or "[]")
+        except ValueError:
+            data["badges"] = []
+        return data
+
+    def save_place_snapshot(self, place_id, snapshot):
+        """Store the base snapshot of a place. Return the previous one."""
+        old = self.get_place_snapshot(place_id)
+        badges = snapshot.get("badges") or []
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO place_snapshots "
+                "(place_id, universe_id, name, description, updated, badges, checked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (place_id) DO UPDATE SET "
+                "universe_id = excluded.universe_id, "
+                "name = excluded.name, "
+                "description = excluded.description, "
+                "updated = excluded.updated, "
+                "badges = excluded.badges, "
+                "checked_at = excluded.checked_at",
+                (
+                    int(place_id),
+                    snapshot.get("universe_id"),
+                    snapshot.get("name"),
+                    snapshot.get("description"),
+                    snapshot.get("updated"),
+                    json.dumps(badges, ensure_ascii=False),
+                    now_iso(),
+                ),
+            )
+        return old
+
+    def add_place_event(self, user_id, place_id, name, summary, details):
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO place_events "
+                "(user_id, place_id, name, summary, details, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    int(user_id),
+                    int(place_id),
+                    name,
+                    summary,
+                    details,
+                    now_iso(),
+                ),
+            )
+        return True
+
+    def get_place_events(self, user_id, limit=20):
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM place_events WHERE user_id = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                (int(user_id), int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ---------- backup ----------
 

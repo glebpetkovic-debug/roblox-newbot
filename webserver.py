@@ -19,6 +19,9 @@ It serves the static files from webapp/ and JSON endpoints:
   POST /api/invite           join link and share text
   GET  /api/place-watch      places watched for game updates
   POST /api/place-watch      add or remove a place watcher
+  POST /api/link             save the own Roblox id or name
+  GET  /api/my-games         favorite, created and friend games
+  GET  /api/updates          game update events for the Activity feed
 
 Auth: every /api/ call needs a valid Telegram initData (HMAC-SHA256 with
 the bot token). The chat id comes only from that signed data. A loose
@@ -257,6 +260,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     # Strict by default. The dev mode needs an explicit flag.
     strict = (not allow_insecure) and init_data_check
     backup_token = os.getenv("BACKUP_TOKEN", "").strip()
+    # Own game list: one Roblox call per account per 15 minutes.
+    my_games_cache = {}
+    my_games_ttl = 15 * 60
 
     @app.after_request
     def add_headers(response):
@@ -471,37 +477,13 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             )
         return {"user_id": user_id, "places": items}
 
-    def friend_watch_json(user_id):
-        """Friend counts of the tracked players, with the last change."""
-        rows = db.get_friends(user_id)
-        counts = db.friend_count_rows([row["roblox_id"] for row in rows])
-        items = []
-        for row in rows:
-            rid = int(row["roblox_id"])
-            info = counts.get(rid) or {}
-            current = info.get("friends")
-            previous = info.get("previous")
-            items.append(
-                {
-                    "roblox_id": rid,
-                    "username": row["username"],
-                    "friends": current,
-                    "previous": previous,
-                    "change": (
-                        int(current) - int(previous)
-                        if current is not None and previous is not None
-                        else None
-                    ),
-                    "updated_at": info.get("updated_at"),
-                }
-            )
-        return {"user_id": user_id, "friends": items}
-
     def settings_json(user_id):
         settings = db.get_notify_settings(user_id)
         tz = settings["tz_offset"]
         return {
             "user_id": user_id,
+            "roblox_user_id": settings.get("roblox_user_id"),
+            "roblox_name": settings.get("roblox_name"),
             "watch_mode": settings["watch_mode"],
             "quiet_enabled": bool(settings["quiet_enabled"]),
             "quiet_start": settings["quiet_start"],
@@ -636,29 +618,17 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         avatars = profile.get("avatars") or {}
         counts = profile.get("counts") or {}
         wearing = profile.get("wearing") or {}
-        # Avatar Inspector: names plus prices of the worn items.
-        wearing_items = list(wearing.get("items") or [])
-        asset_ids = []
-        for item in wearing_items:
-            try:
-                asset_ids.append(int(item.get("id")))
-            except (TypeError, ValueError):
-                continue
-        prices = {}
-        if asset_ids:
-            try:
-                prices = api.get_asset_prices(asset_ids)
-            except Exception as exc:  # prices must not break the card
-                log.warning("Asset prices failed for %s: %s", roblox_id, exc)
-        skin_cost = 0
-        for item in wearing_items:
-            try:
-                price = prices.get(int(item.get("id")))
-            except (TypeError, ValueError):
-                price = None
-            item["price"] = price
-            if price:
-                skin_cost += int(price)
+        # Avatar Inspector: worn items with names, slots, prices and the total.
+        outfit = None
+        try:
+            outfit = api.get_outfit(roblox_id)
+        except Exception as exc:  # the outfit must not break the card
+            log.warning("Outfit failed for %s: %s", roblox_id, exc)
+        wearing_items = list((outfit or {}).get("items") or [])
+        if not wearing_items:
+            wearing_items = list(wearing.get("items") or [])
+        skin_cost = int((outfit or {}).get("total") or 0)
+        skin_priced = int((outfit or {}).get("priced") or 0)
         badges = profile.get("badges") or []
         badges_hint = None
         if not badges:
@@ -708,6 +678,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "wearing": wearing_items,
                 "skin_cost": skin_cost,
                 "skin_items": len(wearing_items),
+                "skin_priced": skin_priced,
+                "outfit_total": skin_cost,
                 "badges": badges,
                 "badges_hint": badges_hint,
                 "game": snapshot.get("game"),
@@ -1147,17 +1119,130 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         )
         if details.get("name"):
             db.remember_game(place_id, details.get("name"))
+        # Base snapshot for the diff of the background check.
+        snapshot = None
+        try:
+            snapshot = api.get_place_update_snapshot(place_id)
+        except Exception as exc:
+            log.warning("Place snapshot failed for %s: %s", place_id, exc)
+        if not snapshot and details:
+            snapshot = {
+                "universe_id": details.get("universe_id"),
+                "name": details.get("name"),
+                "description": "",
+                "updated": details.get("updated"),
+                "badges": [],
+            }
+        if snapshot:
+            db.save_place_snapshot(place_id, snapshot)
         return jsonify(place_watch_json(user_id))
 
-    @app.get("/api/friend-watch")
-    def api_friend_watch():
+    @app.get("/api/my-games")
+    def api_my_games():
+        """Favorite and created games of the linked account, plus friend games."""
         bad = auth_error()
         if bad:
             return bad
         user_id = resolve_user_id()
         if not user_id:
             return jsonify({"error": "user_id is missing"}), 400
-        return jsonify(friend_watch_json(user_id))
+        settings = db.get_notify_settings(user_id)
+        roblox_id = settings.get("roblox_user_id")
+        friends = []
+        seen = set()
+        for row in db.get_friends(user_id):
+            place_id = row.get("last_place_id")
+            if not place_id or (row.get("last_status") or "") != "in_game":
+                continue
+            try:
+                place_id = int(place_id)
+            except (TypeError, ValueError):
+                continue
+            if place_id in seen:
+                continue
+            seen.add(place_id)
+            friends.append(
+                {
+                    "place_id": place_id,
+                    "name": row.get("last_game") or f"place {place_id}",
+                    "playing": row.get("last_playing"),
+                }
+            )
+        payload = {
+            "user_id": user_id,
+            "roblox_user_id": roblox_id,
+            "roblox_name": settings.get("roblox_name"),
+            "favorites": [],
+            "created": [],
+            "friends": friends,
+            "cached": False,
+        }
+        if not roblox_id:
+            return jsonify(payload)
+        cached = my_games_cache.get(int(roblox_id))
+        if cached and time.time() - cached[0] < my_games_ttl:
+            payload.update(cached[1])
+            payload["cached"] = True
+            return jsonify(payload)
+        try:
+            games = api.get_user_games(int(roblox_id))
+        except Exception as exc:
+            log.warning("User games failed for %s: %s", roblox_id, exc)
+            games = {"favorites": [], "created": []}
+        my_games_cache[int(roblox_id)] = (time.time(), games)
+        payload.update(games)
+        return jsonify(payload)
+
+    @app.post("/api/link")
+    def api_link():
+        """Save the own Roblox id or name of this chat."""
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        body = request.get_json(silent=True) or {}
+        raw = str(body.get("roblox") or body.get("roblox_id") or body.get("name") or "").strip()
+        if body.get("remove") or not raw:
+            db.set_roblox_link(user_id, None, None)
+            return jsonify(settings_json(user_id))
+        try:
+            user = api.resolve_user(raw)
+        except roblox_api.RobloxAPIError as exc:
+            return jsonify({"error": f"Roblox user not found: {exc}"}), 404
+        except Exception as exc:
+            log.warning("Roblox link failed: %s", exc)
+            return jsonify({"error": "Roblox is not reachable now"}), 502
+        db.set_roblox_link(
+            user_id, user["id"], user.get("displayName") or user.get("name")
+        )
+        return jsonify(settings_json(user_id))
+
+    @app.get("/api/updates")
+    def api_updates():
+        """Game update events of this chat for the Activity feed."""
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        items = []
+        for row in db.get_place_events(user_id, limit=20):
+            place_id = int(row["place_id"])
+            items.append(
+                {
+                    "place_id": place_id,
+                    "name": row.get("name") or f"place {place_id}",
+                    "summary": row.get("summary"),
+                    "details": row.get("details"),
+                    "created_at": row.get("created_at"),
+                    "join_url": roblox_api.join_link(place_id),
+                    "web_join_url": roblox_api.web_join_link(place_id),
+                }
+            )
+        return jsonify({"user_id": user_id, "events": items})
 
     @app.get("/api/backup")
     def api_backup():

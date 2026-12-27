@@ -62,10 +62,8 @@ WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
 DEFAULT_WEBAPP_URL = "https://roblox-friends-tracker.onrender.com"
 # The owner of the bot: only this Telegram id gets the Admin panel.
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6433692943") or 0)
-# Place update watcher: check the game 'updated' field every 20 minutes.
+# Place update watcher: compare every stored game snapshot every 20 minutes.
 PLACE_CHECK_SECONDS = int(os.getenv("PLACE_CHECK_SECONDS", str(20 * 60)))
-# Friend list watcher: compare friend counts every 30 minutes.
-FRIEND_WATCH_SECONDS = int(os.getenv("FRIEND_WATCH_SECONDS", str(30 * 60)))
 
 
 def public_webapp_url():
@@ -737,103 +735,137 @@ def notify_place_entry(user_id, friend, snapshot):
         log.warning("Уведомление о входе в плейс не ушло в %s: %s", user_id, exc)
 
 
+def place_update_text(name, place_id, changes):
+    """HTML message for one game update."""
+    lines = [
+        f"🆕 Игра обновилась: {html.escape(name or 'place')}",
+        f"ID плейса: {format_number(place_id)}",
+    ]
+    renamed = changes.get("name")
+    if renamed:
+        lines.append(
+            "Название: "
+            + html.escape(renamed.get("old") or "")
+            + " → "
+            + html.escape(renamed.get("new") or "")
+        )
+    description = "\n".join(changes.get("description") or [])[:800]
+    if description:
+        lines.append("\nЧто нового в описании:\n" + html.escape(description))
+    badges = changes.get("badges") or []
+    if badges:
+        lines.append(
+            "\nНовые значки: "
+            + ", ".join(html.escape(str(badge)) for badge in badges[:10])
+            + (f" и ещё {format_number(len(badges) - 10)}" if len(badges) > 10 else "")
+        )
+    if changes.get("updated"):
+        lines.append(f"\nОбновлено: {html.escape(str(changes['updated']))}")
+    return "\n".join(lines)
+
+
+def place_update_summary(changes):
+    """Short one-line summary for the Activity feed."""
+    parts = []
+    if changes.get("name"):
+        parts.append("новое название")
+    if changes.get("description"):
+        parts.append("правки в описании")
+    if changes.get("badges"):
+        parts.append(f"новых значков: {format_number(len(changes['badges']))}")
+    if not parts and changes.get("updated"):
+        parts.append("файл игры обновлён")
+    return ", ".join(parts) or "игра обновилась"
+
+
+def place_update_details(place_id, changes):
+    """Plain text details, kept for the Activity feed expansion."""
+    lines = []
+    renamed = changes.get("name")
+    if renamed:
+        lines.append(
+            f"Название: {renamed.get('old') or ''} → {renamed.get('new') or ''}"
+        )
+    description = "\n".join(changes.get("description") or [])[:800]
+    if description:
+        lines.append("Описание:\n" + description)
+    badges = changes.get("badges") or []
+    if badges:
+        lines.append("Новые значки: " + ", ".join(str(badge) for badge in badges[:10]))
+    if changes.get("updated"):
+        lines.append(f"Обновлено: {changes['updated']}")
+    lines.append(f"Плейс: {place_id}")
+    return "\n".join(lines)
+
+
+def place_update_once(place_id):
+    """(snapshot, changes) for one place. changes is None when nothing moved."""
+    try:
+        new = api.get_place_update_snapshot(place_id)
+    except Exception as exc:
+        log.warning("Плейс %s не проверился: %s", place_id, exc)
+        return None
+    if not new:
+        return None
+    old = db.get_place_snapshot(place_id)
+    if old is None:
+        db.save_place_snapshot(place_id, new)
+        return new, None
+    changes = roblox_api.diff_place_snapshot(old, new)
+    if not any(changes.values()):
+        return new, None
+    db.save_place_snapshot(place_id, new)
+    return new, changes
+
+
 def check_place_updates():
-    """Check every watched place for a new 'updated' stamp. Notify the chat."""
+    """Compare every watched place with its snapshot. Notify the chats."""
     rows = db.all_place_watchers()
-    cache = {}
+    results = {}
+    done = set()
     sent = 0
     for row in rows:
         place_id = int(row["place_id"])
-        if place_id not in cache:
-            try:
-                cache[place_id] = api.get_place_details(place_id)
-            except roblox_api.RobloxAPIError as exc:
-                log.warning("Плейс %s не проверился: %s", place_id, exc)
-                cache[place_id] = None
-        details = cache[place_id]
-        if not details or not details.get("updated"):
+        user_id = int(row["user_id"])
+        if place_id not in results:
+            results[place_id] = place_update_once(place_id)
+            # A small pause keeps Roblox from rate limiting the loop.
+            time.sleep(0.3)
+        result = results[place_id]
+        if not result:
             continue
-        new_stamp = str(details["updated"])
-        old_stamp = row.get("last_updated")
+        new, changes = result
         db.set_place_watcher_updated(
-            row["user_id"], place_id, new_stamp, details.get("name")
+            user_id, place_id, new.get("updated"), new.get("name")
         )
-        if old_stamp is None or str(old_stamp) == new_stamp:
+        if not changes or (place_id, user_id) in done:
             continue
+        done.add((place_id, user_id))
+        db.add_place_event(
+            user_id,
+            place_id,
+            new.get("name"),
+            place_update_summary(changes),
+            place_update_details(place_id, changes),
+        )
         if not bot:
             continue
-        text = (
-            f"🆕 Игра обновилась: {html.escape(details.get('name') or 'place')}"
-            f"\nID плейса: {format_number(place_id)}"
-            f"\nВремя обновления: {html.escape(new_stamp)}"
-        )
         keyboard = InlineKeyboardMarkup()
-        url = details.get("web_join_url") or roblox_api.web_join_link(place_id)
+        url = roblox_api.web_join_link(place_id)
         if url:
             keyboard.add(InlineKeyboardButton("🎮 Join Game", url=url))
         try:
             bot.send_message(
-                int(row["user_id"]),
-                text,
+                user_id,
+                place_update_text(new.get("name"), place_id, changes),
                 parse_mode="HTML",
                 disable_web_page_preview=True,
                 reply_markup=keyboard,
             )
             sent += 1
         except Exception as exc:
-            log.warning("Обновление плейса не ушло: %s", exc)
+            log.warning("Обновление плейса не ушло в %s: %s", user_id, exc)
     return sent
-
-
-def check_friend_lists():
-    """Compare the friend count of tracked players and tell every chat."""
-    watchers = {}
-    for user_id in db.all_user_ids():
-        for friend in db.get_friends(user_id):
-            watchers.setdefault(int(friend["roblox_id"]), []).append(
-                (int(user_id), friend["username"])
-            )
-    sent = 0
-    for roblox_id, chats in watchers.items():
-        try:
-            count = api.get_friend_count(roblox_id)
-        except roblox_api.RobloxAPIError as exc:
-            log.warning("Список друзей %s не проверился: %s", roblox_id, exc)
-            continue
-        if count is None:
-            continue
-        old = db.save_friend_count(roblox_id, count)
-        if old is None or int(old) == int(count) or not bot:
-            continue
-        diff = int(count) - int(old)
-        arrow = "+" if diff > 0 else "−"
-        for user_id, username in chats:
-            text = (
-                f"👥 У {html.escape(username)} теперь {format_number(count)} друзей "
-                f"({arrow}{format_number(abs(diff))})."
-            )
-            keyboard = friend_keyboard(roblox_id, user_id)
-            try:
-                bot.send_message(
-                    user_id,
-                    text,
-                    parse_mode="HTML",
-                    disable_web_page_preview=True,
-                    reply_markup=keyboard,
-                )
-                sent += 1
-            except Exception as exc:
-                log.warning("Смена списка друзей не ушла в %s: %s", user_id, exc)
-    return sent
-
-
-def friend_watch_loop(stop_event, tick=FRIEND_WATCH_SECONDS):
-    """Background check of friend counts. The first run waits one tick."""
-    while not stop_event.wait(tick):
-        try:
-            check_friend_lists()
-        except Exception:
-            log.exception("Проверка списков друзей упала")
 
 
 def place_watch_loop(stop_event, tick=PLACE_CHECK_SECONDS):
@@ -1683,7 +1715,6 @@ def main():
     start_worker(digest_loop, "digest")
     start_worker(cookie_loop, "roblox-cookie")
     start_worker(place_watch_loop, "place-watch")
-    start_worker(friend_watch_loop, "friend-watch")
     polling_loop()
 
 

@@ -24,6 +24,7 @@ THUMBNAILS_URL = "https://thumbnails.roblox.com"
 AVATAR_URL = "https://avatar.roblox.com"
 BADGES_URL = "https://badges.roblox.com"
 ECONOMY_URL = "https://economy.roblox.com"
+CATALOG_URL = "https://catalog.roblox.com"
 CSRF_URL = "https://auth.roblox.com/v2/logout"
 
 PROFILE_URL = "https://www.roblox.com/users/{}/profile"
@@ -74,6 +75,104 @@ THUMBNAIL_SIZE = "150x150"
 
 PRESENCE_TYPES = {0: "offline", 1: "online", 2: "in_game", 3: "studio"}
 
+# Price states of the avatar inspector.
+PRICE_OK = "ok"
+PRICE_FREE = "free"
+PRICE_OFF_SALE = "off_sale"
+PRICE_HIDDEN = "hidden"
+
+# Asset type ids of the economy API, as a fallback for a slot name.
+ASSET_SLOTS = {
+    8: "Hat",
+    41: "Hair",
+    42: "Face",
+    43: "Neck",
+    44: "Shoulder",
+    45: "Front",
+    46: "Back",
+    47: "Waist",
+    17: "Head",
+    18: "Face",
+    11: "Shirt",
+    12: "Pants",
+    2: "T-shirt",
+    64: "T-shirt",
+    65: "Pants",
+    66: "Shirt",
+    67: "Face Accessory",
+    68: "Hair Accessory",
+    69: "Neck Accessory",
+    70: "Shoulder Accessory",
+    71: "Front Accessory",
+    72: "Back Accessory",
+    73: "Waist Accessory",
+    61: "Emote",
+    24: "Animation",
+    48: "Climb",
+    49: "Death",
+    50: "Fall",
+    51: "Idle",
+    52: "Jump",
+    53: "Run",
+    54: "Swim",
+}
+
+
+def _price_from_catalog(item):
+    """(price, status) from one catalog items/details record."""
+    item = item or {}
+    status = str(item.get("priceStatus") or "").strip().lower()
+    price = _as_int(item.get("price"))
+    if price is None:
+        price = _as_int(item.get("lowestPrice"))
+    if status == "free" or price == 0:
+        return 0, PRICE_FREE
+    if status in ("off sale", "offsale"):
+        return None, PRICE_OFF_SALE
+    if price:
+        return price, PRICE_OK
+    return None, PRICE_HIDDEN
+
+
+def diff_place_snapshot(old, new):
+    """What changed between two place snapshots, as a small dict."""
+    old = old or {}
+    new = new or {}
+    changes = {"name": None, "description": [], "badges": [], "updated": None}
+
+    old_name = str(old.get("name") or "").strip()
+    new_name = str(new.get("name") or "").strip()
+    if old_name and new_name and old_name != new_name:
+        changes["name"] = {"old": old_name, "new": new_name}
+
+    old_desc = str(old.get("description") or "").strip()
+    new_desc = str(new.get("description") or "").strip()
+    if new_desc and new_desc != old_desc:
+        known = {line.strip() for line in old_desc.splitlines() if line.strip()}
+        for line in new_desc.splitlines():
+            text = line.strip()
+            if text and text not in known:
+                changes["description"].append(text[:800])
+        if not changes["description"]:
+            added = new_desc[len(old_desc):].strip() if new_desc.startswith(old_desc) else new_desc
+            if added:
+                changes["description"].append(added[:800])
+
+    known_badges = {
+        str(badge.get("id") or badge.get("name"))
+        for badge in old.get("badges") or []
+    }
+    for badge in new.get("badges") or []:
+        key = str(badge.get("id") or badge.get("name"))
+        if key not in known_badges and badge.get("name"):
+            changes["badges"].append(str(badge.get("name"))[:120])
+
+    old_updated = str(old.get("updated") or "").strip()
+    new_updated = str(new.get("updated") or "").strip()
+    if new_updated and new_updated != old_updated:
+        changes["updated"] = new_updated
+    return changes
+
 STATUS_HIDDEN = {
     "status": "hidden", "game": None, "place_id": None, "playing": None,
     "max_players": None, "game_instance_id": None, "universe_id": None,
@@ -105,6 +204,7 @@ class RobloxAPI:
         self.cookie = (cookie or "").strip() or None
         self._csrf_token = None
         self._asset_cache = {}
+        self._price_status = {}
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -357,6 +457,79 @@ class RobloxAPI:
             return None
         return _as_int((data or {}).get("universeId"))
 
+    def get_place_update_snapshot(self, place_id):
+        """Universe id, name, description, updated stamp and badges of a place."""
+        place_id = _as_int(place_id)
+        if not place_id:
+            return None
+        universe_id = self.get_universe_id(place_id)
+        if not universe_id:
+            return None
+        game = {}
+        try:
+            data = self._request(
+                "GET",
+                f"{GAMES_URL}/v1/games",
+                params={"universeIds": universe_id},
+            )
+            games = (data or {}).get("data") or []
+            game = games[0] if games else {}
+        except RobloxAPIError as exc:
+            log.warning("Place snapshot failed for %s: %s", place_id, exc)
+        badges = []
+        try:
+            data = self._request(
+                "GET",
+                f"{BADGES_URL}/v1/universes/{universe_id}/badges",
+                params={"limit": 50, "sortOrder": "Desc"},
+            )
+            for item in (data or {}).get("data") or []:
+                badges.append(
+                    {
+                        "id": _as_int(item.get("id")),
+                        "name": item.get("name"),
+                    }
+                )
+        except RobloxAPIError as exc:
+            log.warning("Badges failed for universe %s: %s", universe_id, exc)
+        return {
+            "place_id": place_id,
+            "universe_id": universe_id,
+            "name": game.get("name"),
+            "description": game.get("description") or "",
+            "updated": game.get("updated"),
+            "badges": [badge for badge in badges if badge.get("name")],
+        }
+
+    def get_user_games(self, roblox_id):
+        """Favorite and created games of a player: {'favorites', 'created'}."""
+        rid = _as_int(roblox_id)
+        result = {"favorites": [], "created": []}
+        if not rid:
+            return result
+        sources = (
+            ("favorites", f"{GAMES_URL}/v2/users/{rid}/favorite/games"),
+            ("created", f"{GAMES_URL}/v2/users/{rid}/games"),
+        )
+        for key, url in sources:
+            try:
+                data = self._request("GET", url, params={"limit": 25})
+            except RobloxAPIError as exc:
+                log.warning("User games (%s) failed for %s: %s", key, rid, exc)
+                continue
+            for game in (data or {}).get("data") or []:
+                place_id = _as_int(game.get("rootPlaceId") or game.get("placeId"))
+                if not place_id:
+                    continue
+                result[key].append(
+                    {
+                        "place_id": place_id,
+                        "name": game.get("name") or f"place {place_id}",
+                        "playing": _as_int(game.get("playing")),
+                    }
+                )
+        return result
+
     def get_place_details(self, place_id):
         """Name, player count and the 'updated' stamp of a place."""
         universe_id = self.get_universe_id(place_id)
@@ -495,37 +668,144 @@ class RobloxAPI:
                 log.warning("Count %s failed for %s: %s", key, roblox_id, exc)
         return counts
 
-    def get_friend_count(self, roblox_id):
-        """Number of friends of one player, or None."""
+    def _price_from_economy(self, asset_id):
+        """(price, status) from the single-asset economy details."""
         try:
             data = self._request(
-                "GET",
-                f"{FRIENDS_URL}/v1/users/{int(roblox_id)}/friends/count",
+                "GET", f"{ECONOMY_URL}/v1/assets/{int(asset_id)}/details"
             )
         except RobloxAPIError as exc:
-            log.warning("Friend count failed for %s: %s", roblox_id, exc)
-            return None
-        count = (data or {}).get("count")
-        return _as_int(count)
+            log.warning("Asset price failed for %s: %s", asset_id, exc)
+            return None, PRICE_HIDDEN
+        data = data or {}
+        price = _as_int(data.get("PriceInRobux"))
+        if price == 0:
+            return 0, PRICE_FREE
+        if price:
+            return price, PRICE_OK
+        if data.get("IsForSale") is False:
+            return None, PRICE_OFF_SALE
+        return None, PRICE_HIDDEN
 
     def get_asset_prices(self, asset_ids):
-        """{asset_id: price in Robux or None} for the avatar inspector."""
+        """{asset_id: price in Robux or None}, with a batch catalog call.
+
+        The status of every item is kept in self._price_status: ok, free,
+        off_sale or hidden.
+        """
         prices = {}
+        ids = []
         for raw in asset_ids:
             try:
-                aid = int(raw)
+                ids.append(int(raw))
             except (TypeError, ValueError):
                 continue
+        ids = sorted(set(ids))
+
+        for start in range(0, len(ids), 100):
+            chunk = ids[start:start + 100]
             try:
                 data = self._request(
-                    "GET", f"{ECONOMY_URL}/v1/assets/{aid}/details"
+                    "POST",
+                    f"{CATALOG_URL}/v1/catalog/items/details",
+                    json={
+                        "items": [
+                            {"itemType": "Asset", "id": aid} for aid in chunk
+                        ]
+                    },
                 )
             except RobloxAPIError as exc:
-                log.warning("Asset price failed for %s: %s", aid, exc)
-                prices[aid] = None
+                log.warning("Catalog price batch failed: %s", exc)
                 continue
-            prices[aid] = _as_int((data or {}).get("PriceInRobux"))
+            for entry in (data or {}).get("data") or []:
+                aid = _as_int((entry or {}).get("id"))
+                if not aid:
+                    continue
+                price, status = _price_from_catalog(entry)
+                prices[aid] = price
+                self._price_status[aid] = status
+
+        # A second, cheaper call covers items the catalog did not return.
+        for aid in ids:
+            if prices.get(aid) is not None:
+                continue
+            if self._price_status.get(aid) in (PRICE_FREE, PRICE_OFF_SALE):
+                continue
+            price, status = self._price_from_economy(aid)
+            prices[aid] = price
+            self._price_status[aid] = status
+
+        for aid in ids:
+            prices.setdefault(aid, None)
+            self._price_status.setdefault(aid, PRICE_HIDDEN)
         return prices
+
+    def _asset_meta(self, asset_id):
+        """{'name': ..., 'slot': ...} of one asset, cached."""
+        aid = int(asset_id)
+        cached = self._asset_cache.get(aid)
+        if isinstance(cached, dict) and cached.get("name"):
+            return cached
+        meta = {"name": None, "slot": None}
+        try:
+            data = self._request(
+                "GET", f"{ECONOMY_URL}/v2/assets/{aid}/details"
+            )
+        except RobloxAPIError as exc:
+            log.warning("Asset %s details failed: %s", aid, exc)
+            data = None
+        data = data or {}
+        meta["name"] = data.get("Name") or data.get("name")
+        type_id = _as_int(data.get("AssetTypeId"))
+        if type_id:
+            meta["slot"] = ASSET_SLOTS.get(type_id)
+        if meta["name"]:
+            self._asset_cache[aid] = meta
+        return meta
+
+    def get_outfit(self, roblox_id):
+        """Worn items with name, slot, price and price status.
+
+        Returns {'items': [...], 'total': int, 'count': int} or None.
+        """
+        wearing = self.get_currently_wearing(roblox_id)
+        if wearing is None:
+            return None
+        items = []
+        ids = []
+        for item in wearing.get("items") or []:
+            try:
+                aid = int(item.get("id"))
+            except (TypeError, ValueError):
+                continue
+            ids.append(aid)
+            items.append(
+                {
+                    "id": aid,
+                    "name": item.get("name"),
+                    "slot": item.get("slot"),
+                }
+            )
+        prices = self.get_asset_prices(ids) if ids else {}
+        total = 0
+        priced = 0
+        for item in items:
+            aid = item["id"]
+            price = prices.get(aid)
+            status = self._price_status.get(aid, PRICE_HIDDEN)
+            if not item.get("name") or not item.get("slot"):
+                meta = self._asset_meta(aid)
+                item["name"] = item.get("name") or meta.get("name")
+                item["slot"] = item.get("slot") or meta.get("slot")
+            if not item.get("name"):
+                item["name"] = f"item {aid}"
+            item["price"] = price
+            item["price_status"] = status
+            if price:
+                total += int(price)
+            if price is not None:
+                priced += 1
+        return {"items": items, "total": total, "count": len(items), "priced": priced}
 
     def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE):
         """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'."""
@@ -588,18 +868,9 @@ class RobloxAPI:
                 aid = int(raw)
             except (TypeError, ValueError):
                 continue
-            if aid not in self._asset_cache:
-                name = None
-                try:
-                    data = self._request(
-                        "GET", f"{ECONOMY_URL}/v2/assets/{aid}/details"
-                    )
-                    name = (data or {}).get("Name") or (data or {}).get("name")
-                except RobloxAPIError as exc:
-                    log.warning("Asset %s details failed: %s", aid, exc)
-                self._asset_cache[aid] = name
+            meta = self._asset_meta(aid)
             items.append(
-                {"id": aid, "name": self._asset_cache[aid] or f"предмет {aid}"}
+                {"id": aid, "name": meta.get("name") or f"предмет {aid}"}
             )
         return items
 
@@ -619,8 +890,16 @@ class RobloxAPI:
             except (KeyError, TypeError, ValueError):
                 continue
             name = asset.get("name") or f"предмет {aid}"
-            self._asset_cache[aid] = name
-            items.append({"id": aid, "name": name})
+            slot = ((asset.get("assetType") or {}).get("name")) or None
+            if slot is None:
+                type_id = _as_int((asset.get("assetType") or {}).get("id"))
+                if type_id:
+                    slot = ASSET_SLOTS.get(type_id)
+            self._asset_cache[aid] = {"name": name, "slot": slot}
+            entry = {"id": aid, "name": name}
+            if slot:
+                entry["slot"] = slot
+            items.append(entry)
         if not items:
             return None
         return {"asset_ids": sorted({item["id"] for item in items}), "items": items}
