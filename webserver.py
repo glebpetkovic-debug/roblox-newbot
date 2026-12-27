@@ -299,6 +299,10 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     # Own game list: one Roblox call per account per 15 minutes.
     my_games_cache = {}
     my_games_ttl = 15 * 60
+    # Live statuses behind the friend list: a very short cache keeps a
+    # redraw from firing the same presence call, yet a change still shows.
+    status_cache = {}
+    status_ttl = 8
 
     @app.after_request
     def add_headers(response):
@@ -440,10 +444,18 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         ids = [row["roblox_id"] for row in rows]
         statuses = {}
         if ids:
-            try:
-                statuses = api.get_statuses(ids)
-            except roblox_api.RobloxAPIError as exc:
-                log.warning("Statuses failed: %s", exc)
+            key = tuple(sorted(int(rid) for rid in ids))
+            cached = status_cache.get(key)
+            if cached and time.time() - cached[0] < status_ttl:
+                statuses = cached[1]
+            else:
+                try:
+                    statuses = api.get_statuses(ids)
+                    if len(status_cache) > 100:
+                        status_cache.clear()
+                    status_cache[key] = (time.time(), statuses)
+                except roblox_api.RobloxAPIError as exc:
+                    log.warning("Statuses failed: %s", exc)
         avatars = avatars_for(ids) if ids else {}
         events = db.get_events_since(ids, hours=24) if ids else {}
         friends = []

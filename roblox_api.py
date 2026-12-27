@@ -11,6 +11,7 @@ presence is not an error: it becomes the status "hidden".
 
 import json
 import logging
+import threading
 import time
 import uuid
 
@@ -87,6 +88,12 @@ PRICE_UNKNOWN = "unknown"
 
 # A looked-up price stays in the local cache for this many seconds.
 PRICE_CACHE_SECONDS = 900
+# Short TTL caches: the Mini App opens much faster and hits 429 less often.
+PROFILE_CACHE_SECONDS = 60
+USER_CACHE_SECONDS = 300
+GAMES_CACHE_SECONDS = 120
+MEDIA_CACHE_SECONDS = 300
+CACHE_MAX_ITEMS = 1000
 
 # Asset type ids of the economy API, as a fallback for a slot name.
 ASSET_SLOTS = {
@@ -219,6 +226,9 @@ class RobloxAPI:
         # {asset_id: (price, status, timestamp)} - avoids repeat price calls.
         self._price_cache = {}
         self._price_now = time.time
+        # {(kind, ...): (expires_at, value)} for the frequent read calls.
+        self._ttl_cache = {}
+        self._ttl_lock = threading.Lock()
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -230,6 +240,35 @@ class RobloxAPI:
         # on every call when it is set.
         if self.cookie:
             self.session.headers["Cookie"] = f".ROBLOSECURITY={self.cookie}"
+
+    # ---------- cache ----------
+
+    def _cache_get(self, key):
+        """Cached value, or None when it is missing or expired."""
+        with self._ttl_lock:
+            item = self._ttl_cache.get(key)
+            if not item:
+                return None
+            expires, value = item
+            if expires < time.time():
+                self._ttl_cache.pop(key, None)
+                return None
+            return value
+
+    def _cache_put(self, key, value, ttl):
+        """Store a value for ttl seconds. None is never cached."""
+        if value is None or ttl <= 0:
+            return value
+        with self._ttl_lock:
+            if len(self._ttl_cache) >= CACHE_MAX_ITEMS:
+                now = time.time()
+                self._ttl_cache = {
+                    k: v for k, v in self._ttl_cache.items() if v[0] >= now
+                }
+                if len(self._ttl_cache) >= CACHE_MAX_ITEMS:
+                    self._ttl_cache.clear()
+            self._ttl_cache[key] = (time.time() + ttl, value)
+        return value
 
     # ---------- transport ----------
 
@@ -328,9 +367,16 @@ class RobloxAPI:
         text = str(identifier).strip().lstrip("@")
         if not text:
             raise RobloxAPIError("empty name")
+        key = ("user", text.lower())
+        cached = self._cache_get(key)
+        if cached is not None:
+            return dict(cached)
         if text.isdigit():
-            return self.get_user_by_id(int(text))
-        return self.get_user_by_name(text)
+            user = self.get_user_by_id(int(text))
+        else:
+            user = self.get_user_by_name(text)
+        self._cache_put(key, dict(user), USER_CACHE_SECONDS)
+        return user
 
     # ---------- presence ----------
 
@@ -396,6 +442,10 @@ class RobloxAPI:
 
     def get_game(self, universe_id):
         """Return {name, playing, max_players} or None when unavailable."""
+        key = ("game", int(universe_id))
+        cached = self._cache_get(key)
+        if cached is not None:
+            return dict(cached)
         try:
             data = self._request(
                 "GET",
@@ -409,11 +459,13 @@ class RobloxAPI:
         if not games:
             return None
         game = games[0]
-        return {
+        info = {
             "name": game.get("name"),
             "playing": game.get("playing"),
             "max_players": _as_int(game.get("maxPlayers")),
         }
+        self._cache_put(key, dict(info), GAMES_CACHE_SECONDS)
+        return info
 
     def get_public_server(self, place_id, instance_id=None, pages=2):
         """Exact server of a place: {playing, max_players, id} or None.
@@ -610,6 +662,10 @@ class RobloxAPI:
         result = {"favorites": [], "created": [], "recent": [], "recent_status": "no_cookie"}
         if not rid:
             return result
+        key = ("user_games", rid)
+        cached = self._cache_get(key)
+        if cached is not None:
+            return json.loads(json.dumps(cached))
         sources = (
             ("favorites", f"{GAMES_URL}/v2/users/{rid}/favorite/games"),
             ("created", f"{GAMES_URL}/v2/users/{rid}/games"),
@@ -634,6 +690,7 @@ class RobloxAPI:
         recent = self.get_recent_games(rid)
         result["recent"] = recent["games"]
         result["recent_status"] = recent["status"]
+        self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
         return result
 
     def get_place_details(self, place_id):
@@ -1041,6 +1098,17 @@ class RobloxAPI:
         ids = [int(i) for i in roblox_ids]
         if not ids:
             return {}
+        urls = {}
+        missing = []
+        for rid in ids:
+            cached = self._cache_get(("thumb", kind, size, rid))
+            if cached:
+                urls[rid] = cached
+            else:
+                missing.append(rid)
+        if not missing:
+            return urls
+        ids = missing
         try:
             data = self._request(
                 "GET",
@@ -1058,17 +1126,26 @@ class RobloxAPI:
         urls = {}
         for item in data.get("data") or []:
             try:
-                urls[int(item["targetId"])] = item.get("imageUrl")
+                urls[int(item["targetId"])] = item.get("imageUrl"                )
             except (KeyError, TypeError, ValueError):
                 continue
+            if urls.get(rid):
+                self._cache_put(("thumb", kind, size, rid), urls[rid], MEDIA_CACHE_SECONDS)
         return urls
 
     def get_avatars(self, roblox_id):
         """Full body image and headshot of one player."""
         rid = int(roblox_id)
+        key = ("avatars", rid)
+        cached = self._cache_get(key)
+        if cached is not None:
+            return dict(cached)
         full = self.get_thumbnails([rid], kind="avatar", size=AVATAR_SIZE)
         head = self.get_thumbnails([rid], kind="avatar-headshot", size=AVATAR_SIZE)
-        return {"full": full.get(rid), "headshot": head.get(rid)}
+        avatars = {"full": full.get(rid), "headshot": head.get(rid)}
+        if avatars["full"] or avatars["headshot"]:
+            self._cache_put(key, dict(avatars), MEDIA_CACHE_SECONDS)
+        return avatars
 
     # ---------- avatar look ----------
 
@@ -1147,6 +1224,10 @@ class RobloxAPI:
 
     def get_badges(self, roblox_id, limit=6):
         """Latest badges of a player. A failure gives an empty list."""
+        key = ("badges", int(roblox_id), int(limit))
+        cached = self._cache_get(key)
+        if cached is not None:
+            return list(cached)
         try:
             data = self._request(
                 "GET",
@@ -1165,11 +1246,18 @@ class RobloxAPI:
                     "awarded": (item.get("awardedDate") or "")[:10] or None,
                 }
             )
-        return badges[:limit]
+        badges = badges[:limit]
+        self._cache_put(key, list(badges), MEDIA_CACHE_SECONDS)
+        return badges
 
     def get_profile(self, roblox_id, snapshot=None):
         """Everything a profile card shows, in one dict."""
         rid = int(roblox_id)
+        key = ("profile", rid)
+        if snapshot is None:
+            cached = self._cache_get(key)
+            if cached is not None:
+                return json.loads(json.dumps(cached))
         profile = self.get_user_details(rid)
         profile["counts"] = self.get_counts(rid)
         profile["avatars"] = self.get_avatars(rid)
@@ -1183,6 +1271,12 @@ class RobloxAPI:
                 log.warning("Status failed for %s: %s", rid, exc)
                 snapshot = dict(STATUS_UNAVAILABLE)
         profile["snapshot"] = snapshot
+        if snapshot is not None and not profile.get("snapshot", {}).get("auth_required"):
+            # Store a detached copy: callers may change their own result.
+            try:
+                self._cache_put(key, json.loads(json.dumps(profile)), PROFILE_CACHE_SECONDS)
+            except (TypeError, ValueError):
+                pass
         return profile
 
     # ---------- snapshots ----------
@@ -1237,6 +1331,7 @@ class RobloxAPI:
 
     def get_statuses(self, roblox_ids):
         """Return {roblox_id: snapshot} for many players with one presence call."""
+        roblox_ids = [int(rid) for rid in roblox_ids]
         try:
             presences = self.get_presences(roblox_ids)
         except RobloxAPIError as exc:

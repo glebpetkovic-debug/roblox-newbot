@@ -25,12 +25,17 @@ import base64
 import json
 import logging
 import os
+import queue
 import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("tracker.db")
 
 DEFAULT_INTERVAL = 300  # seconds
+# How long the bot waits for the nickname after "Add friend".
+PENDING_INPUT_TTL = 30 * 60
 
 
 def pending_input_key(user_id):
@@ -318,15 +323,24 @@ def _pg_sql(sql):
 
 
 class PostgresBackend:
+    """PostgreSQL with a small connection pool.
+
+    A new connection per call is slow on a hosted database (Neon wakes
+    up and reconnects). Connections go back to a LIFO pool and are
+    reused until they are closed or broken.
+    """
+
     name = "postgres"
+    pool_size = 4
 
     def __init__(self, dsn):
         self.dsn = dsn
+        self._pool = queue.LifoQueue(maxsize=self.pool_size)
 
     def schema(self):
         return SCHEMA_PG
 
-    def connect(self):
+    def _new(self):
         try:
             import psycopg
             from psycopg.rows import dict_row
@@ -335,8 +349,38 @@ class PostgresBackend:
                 "DATABASE_URL points to PostgreSQL, but the psycopg package "
                 "is missing. Add psycopg[binary] to requirements.txt."
             ) from exc
-        con = psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=10)
-        return _PgConn(con)
+        return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=10)
+
+    def connect(self):
+        # Reuse the newest idle connection, drop the ones the server closed.
+        while True:
+            try:
+                con = self._pool.get_nowait()
+            except queue.Empty:
+                return _PgConn(self._new(), self)
+            if getattr(con, "closed", False) or getattr(con, "broken", False):
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                continue
+            return _PgConn(con, self)
+
+    def release(self, con):
+        """Give a healthy connection back to the pool, close a broken one."""
+        if getattr(con, "closed", False) or getattr(con, "broken", False):
+            try:
+                con.close()
+            except Exception:
+                pass
+            return
+        try:
+            self._pool.put_nowait(con)
+        except queue.Full:
+            try:
+                con.close()
+            except Exception:
+                pass
 
     def table_columns(self, con, table):
         rows = con.execute(
@@ -348,8 +392,9 @@ class PostgresBackend:
 
 
 class _PgConn:
-    def __init__(self, con):
+    def __init__(self, con, backend=None):
         self.con = con
+        self.backend = backend
 
     def execute(self, sql, params=()):
         cur = self.con.cursor()
@@ -375,8 +420,16 @@ class _PgConn:
                 self.con.commit()
             else:
                 self.con.rollback()
-        finally:
-            self.con.close()
+        except Exception:
+            try:
+                self.con.close()
+            except Exception:
+                pass
+        else:
+            if self.backend is not None:
+                self.backend.release(self.con)
+            else:
+                self.con.close()
         return False
 
 
@@ -931,18 +984,31 @@ class TrackerDB:
         """Remember in the database which input this chat must send next.
 
         A restart of the bot keeps the state, so the next message from the
-        chat is still treated as the answer.
+        chat is still treated as the answer. A timestamp gives the state a
+        TTL, so an old question cannot catch a random later message.
         """
-        return self.set_state(pending_input_key(user_id), action)
+        value = None if action is None else f"{action}|{int(time.time())}"
+        return self.set_state(pending_input_key(user_id), value)
 
     def get_pending_input(self, user_id):
-        """Pending action of the chat, or None."""
+        """Pending action of the chat, or None when it is missing or expired."""
         try:
             value = self.get_state(pending_input_key(user_id))
         except Exception:
             log.exception("Не могу прочитать ожидаемый ввод для %s", user_id)
             return None
-        return value or None
+        if not value:
+            return None
+        action, sep, stamp = str(value).partition("|")
+        if sep:
+            try:
+                age = time.time() - int(stamp)
+            except ValueError:
+                age = 0
+            if age > PENDING_INPUT_TTL:
+                self.clear_pending_input(user_id)
+                return None
+        return action or None
 
     def clear_pending_input(self, user_id):
         return self.set_state(pending_input_key(user_id), None)
