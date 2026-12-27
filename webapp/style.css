@@ -50,7 +50,9 @@
   display: grid;
   gap: 6px;
   overflow: hidden;
+  box-sizing: border-box;
   max-width: 100%;
+  min-width: 0;
   padding: 10px;
   border-radius: 14px;
   background: rgba(255, 255, 255, .05);
@@ -69,7 +71,9 @@
 .inspector-cards {
   display: flex;
   gap: 6px;
+  box-sizing: border-box;
   max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
   padding-bottom: 4px;
   scrollbar-width: none;
@@ -676,6 +680,9 @@ main { position: relative; z-index: 2; padding: 6px 16px 0; }
 }
 
 .card-side { flex-wrap: wrap; justify-content: flex-end; }
+/* The status pill must never be cut by a long game name. */
+.card-side .badge,
+.card-side .slot-hint { flex: 0 0 auto; }
 
 .slot-hint {
   font-size: 10px;

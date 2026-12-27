@@ -962,7 +962,7 @@ async function loadFriends() {
 
   try {
     const data = await fetchJson(apiUrl("/api/friends"));
-    allFriends = data.friends || [];
+    allFriends = Array.isArray(data.friends) ? data.friends : [];
     renderList();
   } catch (err) {
     friendList.innerHTML = "";
@@ -1782,7 +1782,7 @@ async function loadServers(options) {
     if (token !== finderToken) return;
     if (data.name) shareName = data.name;
     finderNext = data.next_cursor || null;
-    const servers = data.servers || [];
+    const servers = Array.isArray(data.servers) ? data.servers : [];
     if (!append) {
       el("finder-body").innerHTML =
         '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
@@ -1921,7 +1921,7 @@ function gameChip(item) {
 }
 
 function gameGroup(title, items) {
-  if (!items || !items.length) return "";
+  if (!Array.isArray(items) || !items.length) return "";
   return (
     '<div class="game-group"><span class="muted small">' + escapeHtml(title) + "</span>" +
       '<div class="game-chip-row">' + items.map(gameChip).join("") + "</div>" +
@@ -1934,7 +1934,9 @@ function uniqueGames(groups) {
   const seen = new Set();
   const out = {};
   groups.forEach((key) => {
-    out[key] = (groups[key] || []).filter((item) => {
+    const list = Array.isArray(groups[key]) ? groups[key] : [];
+    out[key] = list.filter((item) => {
+      if (!item || typeof item !== "object") return false;
       const place = String(item.place_id || "");
       if (!place || seen.has(place)) return false;
       seen.add(place);
@@ -1973,13 +1975,15 @@ function renderAccount(data) {
 }
 
 function renderGames(data) {
+  data = data && typeof data === "object" ? data : {};
   lastGames = data;
   const mine = uniqueGames(data);
+  const friendGames = Array.isArray(data.friends) ? data.friends : [];
   const groups =
     gameGroup(t("my_games_recent"), mine.recent) +
     gameGroup(t("my_games_favorites"), mine.favorites) +
     gameGroup(t("my_games_created"), mine.created) +
-    gameGroup(t("my_games_friends"), data.friends);
+    gameGroup(t("my_games_friends"), friendGames);
   const note = recentNote(data);
   const html =
     '<div class="game-pick"><span class="muted small">' + t("game_pick") + "</span>" +

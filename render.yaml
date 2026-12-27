@@ -17,6 +17,10 @@ services:
         sync: false
       - key: ROBLOX_COOKIE
         sync: false
+      # PostgreSQL: set DATABASE_URL in the Render dashboard.
+      # With DATABASE_URL the bot uses PostgreSQL only and never falls back.
+      - key: DATABASE_URL
+        sync: false
       - key: DB_PATH
         value: /var/data/tracker.db
       - key: DEFAULT_INTERVAL_SECONDS

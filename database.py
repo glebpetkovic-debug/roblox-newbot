@@ -33,6 +33,11 @@ log = logging.getLogger("tracker.db")
 DEFAULT_INTERVAL = 300  # seconds
 
 
+def pending_input_key(user_id):
+    """bot_state key of the input a Telegram chat is expected to send."""
+    return f"pending_input:{int(user_id)}"
+
+
 def _writable(folder):
     """True when the bot may create a SQLite file in this folder."""
     try:
@@ -506,6 +511,13 @@ def make_backend(path=None, database_url=None, turso_url=None, turso_token=None)
         url = turso_url or database_url
         if url:
             return TursoBackend(url, turso_token)
+    if database_url:
+        log.warning(
+            "DATABASE_URL задан, но это не PostgreSQL (%s...). "
+            "Использую SQLite: %s",
+            database_url.split(":", 1)[0],
+            path,
+        )
     return SQLiteBackend(path)
 
 
@@ -521,10 +533,11 @@ class TrackerDB:
         return self.backend.connect()
 
     def init_db(self):
+        """Create every table at startup, then add missing columns."""
         with self._connect() as con:
             con.executescript(self.backend.schema())
             self._migrate(con)
-        log.info("База данных: %s", self.name)
+        log.info("База данных готова. Backend: %s", self.name)
         return self
 
     def _migrate(self, con):
@@ -911,6 +924,28 @@ class TrackerDB:
                 (str(key), None if value is None else str(value)),
             )
         return value
+
+    # ---------- input the bot is waiting for ----------
+
+    def set_pending_input(self, user_id, action):
+        """Remember in the database which input this chat must send next.
+
+        A restart of the bot keeps the state, so the next message from the
+        chat is still treated as the answer.
+        """
+        return self.set_state(pending_input_key(user_id), action)
+
+    def get_pending_input(self, user_id):
+        """Pending action of the chat, or None."""
+        try:
+            value = self.get_state(pending_input_key(user_id))
+        except Exception:
+            log.exception("Не могу прочитать ожидаемый ввод для %s", user_id)
+            return None
+        return value or None
+
+    def clear_pending_input(self, user_id):
+        return self.set_state(pending_input_key(user_id), None)
 
     # ---------- users (for the owner panel) ----------
 

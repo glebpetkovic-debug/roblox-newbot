@@ -162,6 +162,18 @@ def share_text(username, game, web_join_url=None):
     return "\n".join(lines)
 
 
+def unwrap_items(value):
+    """A list from a list or from {data/items/groups/results: [...]}."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for key in ("data", "items", "groups", "results"):
+            nested = value.get(key)
+            if isinstance(nested, list):
+                return nested
+    return []
+
+
 def _pack_cursor(page_cursor, offset):
     """Opaque cursor for the Server Finder: Roblox page plus our offset."""
     packed = json.dumps([page_cursor, int(offset)], separators=(",", ":"))
@@ -726,7 +738,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     }
                 )
             for group in ("created", "favorites"):
-                for item in game_groups.get(group) or []:
+                for item in unwrap_items(game_groups.get(group)):
                     try:
                         pid = int(item.get("place_id") or 0)
                     except (TypeError, ValueError):
@@ -1319,12 +1331,18 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     "recent": [],
                     "recent_status": "error",
                 }
+            if isinstance(games, list):
+                games = {"recent": games, "recent_status": "ok"}
+            elif not isinstance(games, dict):
+                games = {}
             my_games_cache[int(roblox_id)] = (time.time(), games)
         # The same place can be a favorite, a created game and a recent one.
         seen = set()
         for key in ("recent", "favorites", "created"):
             items = []
-            for item in games.get(key) or []:
+            for item in unwrap_items(games.get(key)):
+                if not isinstance(item, dict):
+                    continue
                 try:
                     pid = int(item.get("place_id") or 0)
                 except (TypeError, ValueError):

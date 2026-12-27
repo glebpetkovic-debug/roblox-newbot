@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -37,7 +38,7 @@ from telebot.types import (
 
 import activity
 import roblox_api
-from database import DEFAULT_INTERVAL, SQLiteBackend, TrackerDB, resolve_db_path
+from database import DEFAULT_INTERVAL, TrackerDB, resolve_db_path
 from webserver import start_web_server
 
 load_dotenv()
@@ -1274,7 +1275,16 @@ def handle_help(message):
     send_menu(message.chat.id, "Пользуйтесь кнопками ниже.")
 
 
+PENDING_ADD_FRIEND = "add_friend"
+
+
+def clean_identifier(text):
+    """Nick from user input: no outer spaces and no leading @."""
+    return (text or "").strip().lstrip("@")
+
+
 def ask_add_friend(message):
+    db.set_pending_input(message.chat.id, PENDING_ADD_FRIEND)
     bot.send_message(
         message.chat.id,
         "Отправьте ник или числовой ID игрока Roblox.\n"
@@ -1286,11 +1296,15 @@ def ask_add_friend(message):
 
 def handle_add_input(message):
     text = (message.text or "").strip()
-    if text in MENU_LABELS:
+    if text in MENU_LABELS or text.startswith("/"):
+        db.clear_pending_input(message.chat.id)
         handle_text(message)
         return
     if not text:
-        send_menu(message.chat.id, "Пустое сообщение. Нажмите «Добавить друга» ещё раз.")
+        send_menu(
+            message.chat.id,
+            "Пустое сообщение. Отправьте ник ещё раз или нажмите кнопку меню.",
+        )
         return
     # A pasted invite or share text is not a nickname.
     lowered = text.lower()
@@ -1304,25 +1318,38 @@ def handle_add_input(message):
         bot.register_next_step_handler(message, handle_add_input)
         return
 
-    clean = text.replace(",", "").replace(" ", "")
+    query = clean_identifier(text)
+    clean = query.replace(",", "").replace(" ", "")
     try:
         user = api.resolve_user(clean)
     except roblox_api.RobloxAPIError as exc:
         reason = str(exc)
+        lowered_reason = reason.lower()
         if reason == "not found":
-            out = f"Игрок «{html.escape(text)}» не найден в Roblox."
-        elif "rate limited" in reason:
+            out = f"Игрок «{html.escape(query)}» не найден в Roblox."
+        elif "rate limited" in lowered_reason:
             out = "Roblox сейчас ограничивает запросы. Подождите минуту и повторите."
+        elif "timeout" in lowered_reason or "timed out" in lowered_reason or "network error" in lowered_reason:
+            out = (
+                "Roblox не ответил вовремя (таймаут). "
+                "Проверьте соединение и отправьте ник ещё раз."
+            )
         else:
             out = f"Ошибка Roblox API: {html.escape(reason)}. Попробуйте позже."
+        log.warning("Поиск игрока «%s» не удался: %s", query, reason)
         send_menu(message.chat.id, out)
         return
     except Exception as exc:
         log.exception("Не удалось найти игрока")
-        send_menu(message.chat.id, f"Не могу получить данные Roblox ({exc}).")
+        send_menu(
+            message.chat.id,
+            f"Не могу получить данные Roblox ({html.escape(str(exc) or 'ошибка')}). "
+            "Отправьте ник ещё раз или нажмите кнопку меню.",
+        )
         return
 
     added = db.add_friend(message.chat.id, user["id"], user["name"])
+    db.clear_pending_input(message.chat.id)
     if not added:
         send_menu(
             message.chat.id,
@@ -1342,7 +1369,11 @@ def handle_add_input(message):
         line = f"Сейчас: {describe_snapshot(snapshot)}."
     except roblox_api.RobloxAPIError as exc:
         log.warning("Первый статус для %s не получен: %s", user["id"], exc)
-        line = "Статус появится после следующей проверки."
+        line = (
+            "Статус пока не получен: Roblox не ответил "
+            f"({html.escape(str(exc) or 'ошибка')}). "
+            "Бот повторит запрос при следующей проверке."
+        )
 
     send_menu(
         message.chat.id,
@@ -1522,6 +1553,19 @@ def show_mini_app(message):
 
 def handle_text(message):
     text = (message.text or "").strip()
+    # The ask state lives in the database, so it survives a restart and
+    # still catches the answer when the in-memory step handler is gone.
+    pending = db.get_pending_input(message.chat.id)
+    if (
+        pending == PENDING_ADD_FRIEND
+        and text
+        and text not in MENU_LABELS
+        and not text.startswith("/")
+    ):
+        handle_add_input(message)
+        return
+    if text in MENU_LABELS:
+        db.clear_pending_input(message.chat.id)
     if text == "/start":
         handle_start(message)
     elif text == "/help":
@@ -1649,8 +1693,35 @@ def start_checker():
     return start_worker(checker_loop, "roblox-checker")
 
 
+_POLLING_LOCK = threading.Lock()
+_POLLING_STARTED = False
+
+
+def process_label():
+    """PID and command of this process, for a clear 409 log line."""
+    command = " ".join(os.path.basename(part) for part in (sys.argv or []))
+    return f"pid={os.getpid()} cmd={command or 'python bot.py'}"
+
+
 def polling_loop():
-    """Poll Telegram. A 409 from a second bot copy is not fatal: back off."""
+    """Poll Telegram. One cycle per process. A 409 is not fatal: back off."""
+    global _POLLING_STARTED
+    with _POLLING_LOCK:
+        if _POLLING_STARTED:
+            log.error(
+                "Polling уже идёт в этом процессе (%s). Второй цикл не запускаю.",
+                process_label(),
+            )
+            return
+        _POLLING_STARTED = True
+
+    # A webhook blocks getUpdates with 409. Drop it, but keep the updates.
+    try:
+        bot.delete_webhook(drop_pending_updates=False)
+        log.info("Webhook удалён. Polling стартует в %s.", process_label())
+    except Exception as exc:
+        log.warning("delete_webhook не удался: %s", exc)
+
     delay = 10
     while True:
         try:
@@ -1662,16 +1733,22 @@ def polling_loop():
             code = getattr(exc, "error_code", None)
             if code == 409:
                 log.warning(
-                    "Telegram 409 Conflict: этот бот уже запущен в другом месте. "
-                    "Повтор через %s с.",
+                    "Telegram 409 Conflict (%s): этот бот уже опрашивается другим "
+                    "процессом. Повтор через %s с. /health продолжает работать.",
+                    process_label(),
                     delay,
                 )
+                # Another copy may have set the webhook again.
+                try:
+                    bot.delete_webhook(drop_pending_updates=False)
+                except Exception as hook_exc:
+                    log.warning("Повторный delete_webhook не удался: %s", hook_exc)
             else:
                 log.warning("Telegram вернул ошибку %s: %s", code, exc)
             time.sleep(delay)
             delay = min(delay * 2, 300)
         except Exception:
-            log.exception("Polling упал. Повтор через %s с.", delay)
+            log.exception("Polling упал (%s). Повтор через %s с.", process_label(), delay)
             time.sleep(delay)
             delay = min(delay * 2, 300)
 
@@ -1684,15 +1761,22 @@ def main():
             "BOT_TOKEN не задан. Скопируйте .env.example в .env и добавьте токен."
         )
 
-    try:
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url.startswith(("postgres://", "postgresql://")):
+        # DATABASE_URL is set: PostgreSQL only. No silent SQLite fallback.
+        log.info("DATABASE_URL задан. Работаю только через PostgreSQL.")
+        db = TrackerDB(DB_PATH, database_url=database_url).init_db()
+    else:
         db = TrackerDB(DB_PATH).init_db()
-    except Exception:
-        log.exception(
-            "Основное хранилище недоступно. Переключаюсь на SQLite (%s).", DB_PATH
-        )
-        db = TrackerDB(DB_PATH, backend=SQLiteBackend(DB_PATH)).init_db()
     log.info("Хранилище: %s", getattr(db, "name", "sqlite"))
     log.info("Путь к базе: %s", DB_PATH)
+    if getattr(db, "name", "sqlite") == "sqlite":
+        log.warning(
+            "Постоянной базы нет: DATABASE_URL не задан, данные лежат в SQLite "
+            "(%s). На хостинге без диска они исчезнут при перезапуске. "
+            "Добавьте DATABASE_URL (PostgreSQL).",
+            DB_PATH,
+        )
     try:
         friends = db.all_friends()
         chats = {int(row["user_id"]) for row in friends}
