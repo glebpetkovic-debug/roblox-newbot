@@ -58,6 +58,13 @@ const I18N = {
     my_games_favorites: "Favorite games",
     my_games_created: "Created games",
     my_games_friends: "Friends are playing",
+    my_games_recent: "Continue playing",
+    recent_no_cookie: "Recent games need ROBLOX_COOKIE on the server. Favorites and created games still work.",
+    recent_auth_denied: "Roblox refused the server cookie. Set a fresh ROBLOX_COOKIE to see recent games.",
+    recent_empty: "No recent games yet.",
+    recent_error: "Could not load recent games from Roblox.",
+    badges_cookie: "Roblox badges need ROBLOX_COOKIE in .env",
+    badges_unavailable: "Roblox badges are not available now.",
     no_games_yet: "No games yet. Link your account above.",
     load_games_fail: "Could not load your games: ",
     game_pick: "Pick a game",
@@ -272,6 +279,13 @@ const I18N = {
     my_games_favorites: "Избранные игры",
     my_games_created: "Созданные игры",
     my_games_friends: "Играют друзья",
+    my_games_recent: "Продолжить играть",
+    recent_no_cookie: "Недавние игры требуют ROBLOX_COOKIE на сервере. Избранные и созданные игры работают и так.",
+    recent_auth_denied: "Roblox отклонил cookie сервера. Поставьте свежий ROBLOX_COOKIE, чтобы видеть недавние игры.",
+    recent_empty: "Недавних игр пока нет.",
+    recent_error: "Не удалось загрузить недавние игры из Roblox.",
+    badges_cookie: "Значки Roblox не отдаются без входа — добавьте ROBLOX_COOKIE в .env",
+    badges_unavailable: "Значки Roblox сейчас недоступны.",
     no_games_yet: "Игр пока нет. Привяжите аккаунт выше.",
     load_games_fail: "Не удалось загрузить ваши игры: ",
     game_pick: "Выбрать игру",
@@ -678,8 +692,10 @@ async function fetchJson(url, options) {
       method: settings.method || "GET",
       headers: Object.assign(apiHeaders(), settings.body ? { "Content-Type": "application/json" } : {}),
       body: settings.body ? JSON.stringify(settings.body) : undefined,
+      signal: settings.signal,
     });
   } catch (err) {
+    if (err && err.name === "AbortError") throw err;
     throw new Error(t("server_unreachable"));
   }
 
@@ -824,7 +840,9 @@ function friendGamesBlock(friend) {
   const head = "<h3>" + t("friend_games") + "</h3>";
   if (!games.length) {
     return '<section class="panel">' + head +
-      '<p class="muted small">' + escapeHtml(friend.games_hint || t("no_friend_games")) + "</p></section>";
+      '<p class="muted small">' +
+        escapeHtml(friend.games_hint_key ? t(friend.games_hint_key) : (friend.games_hint || t("no_friend_games"))) +
+        "</p></section>";
   }
   const rows = games.map((item) =>
     '<div class="row"><span>' + escapeHtml(item.name || "place " + item.place_id) +
@@ -1198,7 +1216,9 @@ function renderFriend(friend) {
       "<h3>" + t("recent_badges") + "</h3>" +
       (badgeHtml
         ? '<div class="badge-list">' + badgeHtml + "</div>"
-        : '<p class="muted small">' + escapeHtml(friend.badges_hint || t("no_badges")) + "</p>") +
+        : '<p class="muted small">' +
+            escapeHtml(friend.badges_hint_key ? t(friend.badges_hint_key) : (friend.badges_hint || t("no_badges"))) +
+            "</p>") +
     "</section>" +
 
     '<section class="panel">' +
@@ -1345,12 +1365,14 @@ function paintInspector(friend) {
       const card = box.querySelector('.inspector-card[data-index="' + index + '"]');
       if (!card) return;
       const rect = card.getBoundingClientRect();
-      const x1 = rect.left - base.left + rect.width / 2;
-      const y1 = rect.bottom - base.top;
+      // Keep every line and dot inside the box, also on a narrow phone.
+      const clamp = (value, size) => Math.max(1, Math.min(Math.max(1, size - 1), value));
+      const x1 = clamp(rect.left - base.left + rect.width / 2, w);
+      const y1 = clamp(rect.bottom - base.top, h);
       const spread = items.length > 1 ? index / (items.length - 1) : 0.5;
-      const x2 = img.left - base.left + img.width * (0.24 + 0.52 * spread);
-      const y2 = img.top - base.top + img.height * inspectorZone(item.slot);
-      const mid = y1 + Math.max(8, (y2 - y1) / 2);
+      const x2 = clamp(img.left - base.left + img.width * (0.24 + 0.52 * spread), w);
+      const y2 = clamp(img.top - base.top + img.height * inspectorZone(item.slot), h);
+      const mid = clamp(y1 + Math.max(8, (y2 - y1) / 2), h);
       parts.push(
         '<path d="M' + x1.toFixed(1) + " " + y1.toFixed(1) +
         " L" + x1.toFixed(1) + " " + mid.toFixed(1) +
@@ -1686,7 +1708,7 @@ function serverCard(item) {
         '">' + t("share_server") + "</button>"
     : "";
   return (
-    '<div class="radar-card">' +
+    '<div class="radar-card server-card">' +
       '<div class="muted small">' + players + ping + fps + "</div>" +
       slotBadge(item) +
       (item.id ? '<div class="muted small server-id">Server: ' + escapeHtml(item.id) + "</div>" : "") +
@@ -1696,67 +1718,98 @@ function serverCard(item) {
 }
 
 const FINDER_PAGE = 12;
-let finderAll = [];
-let finderShown = 0;
+let finderNext = null;
 let finderToken = 0;
 let finderTimer = null;
+let finderAbort = null;
 
-// Paint the next slice only. Hundreds of cards make Telegram slow.
-function drawServers(count) {
-  const list = el("finder-list");
-  if (!list) return;
-  const next = Math.min(finderAll.length, finderShown + count);
-  list.insertAdjacentHTML(
-    "beforeend",
-    finderAll.slice(finderShown, next).map(serverCard).join("")
-  );
-  finderShown = next;
-  list.querySelectorAll(".share").forEach((button) => {
+function bindShareButtons(root) {
+  if (!root) return;
+  root.querySelectorAll(".share").forEach((button) => {
     if (button.dataset.bound) return;
     button.dataset.bound = "1";
     button.addEventListener("click", () => shareOrCopy(button.dataset.share || ""));
   });
-  const more = el("finder-more");
-  if (more) more.classList.toggle("hidden", finderShown >= finderAll.length);
 }
 
-async function loadServers() {
+// Paint one small slice. The server sends 12 cards at a time, so a big game
+// never builds hundreds of cards in one go.
+function drawServers(items) {
+  const list = el("finder-list");
+  if (!list || !items || !items.length) return;
+  list.insertAdjacentHTML("beforeend", items.map(serverCard).join(""));
+  bindShareButtons(list);
+}
+
+function setFinderMore(show, busy) {
+  const more = el("finder-more");
+  if (!more) return;
+  more.classList.toggle("hidden", !show);
+  more.disabled = !!busy;
+  more.textContent = busy ? t("loading") : t("load_more");
+}
+
+async function loadServers(options) {
   const place = (el("finder-place").value || "").trim();
   const sort = el("finder-sort").value || "asc";
+  const append = !!(options && options.append);
   if (!place) {
     el("finder-body").innerHTML = '<p class="muted small">' + t("enter_place") + "</p>";
     return;
   }
+  // A new search cancels the answer of the old one.
+  if (finderAbort) finderAbort.abort();
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  finderAbort = controller;
   const token = ++finderToken;
-  el("finder-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+  const cursor = append ? finderNext : null;
+  if (!append) {
+    finderNext = null;
+    el("finder-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+  } else {
+    setFinderMore(true, true);
+  }
   try {
     const data = await fetchJson(
-      apiUrl("/api/servers", { place_id: place, sort: sort })
+      apiUrl("/api/servers", {
+        place_id: place,
+        sort: sort,
+        limit: FINDER_PAGE,
+        cursor: cursor || "",
+      }),
+      controller ? { signal: controller.signal } : undefined
     );
     if (token !== finderToken) return;
-    shareName = data.name || "";
-    const servers = (data.servers || []).slice();
-    servers.sort((a, b) => {
-      const left = a.playing == null ? -1 : Number(a.playing);
-      const right = b.playing == null ? -1 : Number(b.playing);
-      return sort === "desc" ? right - left : left - right;
-    });
-    finderAll = servers;
-    finderShown = 0;
-    el("finder-body").innerHTML =
-      '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
-      " · " + t("servers", { count: fmt(servers.length) }) + "</p>" +
-      '<div id="finder-list"></div>' +
-      '<div class="actions"><button class="btn ghost hidden" id="finder-more" type="button">' +
-        t("load_more") + "</button></div>";
-    if (!servers.length) {
+    if (data.name) shareName = data.name;
+    finderNext = data.next_cursor || null;
+    const servers = data.servers || [];
+    if (!append) {
+      el("finder-body").innerHTML =
+        '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
+        " · " + t("servers", { count: fmt(data.returned || servers.length) }) + "</p>" +
+        '<div id="finder-list"></div>' +
+        '<div class="actions"><button class="btn ghost hidden" id="finder-more" type="button">' +
+          t("load_more") + "</button></div>";
+      el("finder-more").addEventListener("click", () => {
+        clearTimeout(finderTimer);
+        finderTimer = setTimeout(() => loadServers({ append: true }), 150);
+      });
+    }
+    if (!servers.length && !append) {
       el("finder-list").innerHTML = '<p class="muted small">' + t("no_servers") + "</p>";
+      setFinderMore(false, false);
       return;
     }
-    el("finder-more").addEventListener("click", () => drawServers(FINDER_PAGE));
-    drawServers(FINDER_PAGE);
+    drawServers(servers);
+    setFinderMore(!!finderNext, false);
   } catch (err) {
+    if (err && err.name === "AbortError") return;
     if (token !== finderToken) return;
+    if (append) {
+      setFinderMore(true, false);
+      showError(t("load_servers_fail") + err.message);
+      return;
+    }
     el("finder-body").innerHTML = "";
     showError(t("load_servers_fail") + err.message);
   }
@@ -1832,7 +1885,16 @@ async function savePlaceWatch(place, remove) {
 
 el("finder-go").addEventListener("click", () => {
   clearTimeout(finderTimer);
-  finderTimer = setTimeout(loadServers, 150);
+  finderTimer = setTimeout(() => loadServers(), 150);
+});
+// Typing and switching the sort must not fire a request per key.
+el("finder-place").addEventListener("input", () => {
+  clearTimeout(finderTimer);
+  finderTimer = setTimeout(() => loadServers(), 400);
+});
+el("finder-sort").addEventListener("change", () => {
+  clearTimeout(finderTimer);
+  finderTimer = setTimeout(() => loadServers(), 150);
 });
 el("invite-go").addEventListener("click", makeInvite);
 el("watch-go").addEventListener("click", () => {
@@ -1867,6 +1929,33 @@ function gameGroup(title, items) {
   );
 }
 
+// The same place can be a favorite, a created game and a recent one.
+function uniqueGames(groups) {
+  const seen = new Set();
+  const out = {};
+  groups.forEach((key) => {
+    out[key] = (groups[key] || []).filter((item) => {
+      const place = String(item.place_id || "");
+      if (!place || seen.has(place)) return false;
+      seen.add(place);
+      return true;
+    });
+  });
+  return out;
+}
+
+// Recent games need the server cookie. Say why the block is empty.
+function recentNote(data) {
+  if (!data.roblox_user_id) return "";
+  const key = {
+    no_cookie: "recent_no_cookie",
+    auth_denied: "recent_auth_denied",
+    empty: "recent_empty",
+    error: "recent_error",
+  }[data.recent_status];
+  return key ? t(key) : "";
+}
+
 function renderAccount(data) {
   const box = el("my-account-body");
   if (box) {
@@ -1885,13 +1974,19 @@ function renderAccount(data) {
 
 function renderGames(data) {
   lastGames = data;
+  const mine = uniqueGames(data);
   const groups =
-    gameGroup(t("my_games_favorites"), data.favorites) +
-    gameGroup(t("my_games_created"), data.created) +
+    gameGroup(t("my_games_recent"), mine.recent) +
+    gameGroup(t("my_games_favorites"), mine.favorites) +
+    gameGroup(t("my_games_created"), mine.created) +
     gameGroup(t("my_games_friends"), data.friends);
-  const html = groups
-    ? '<div class="game-pick"><span class="muted small">' + t("game_pick") + "</span>" + groups + "</div>"
-    : '<p class="muted small">' + t("no_games_yet") + "</p>";
+  const note = recentNote(data);
+  const html =
+    '<div class="game-pick"><span class="muted small">' + t("game_pick") + "</span>" +
+    groups +
+    (note ? '<p class="muted small game-note">' + escapeHtml(note) + "</p>" : "") +
+    (!groups && !note ? '<p class="muted small">' + t("no_games_yet") + "</p>" : "") +
+    "</div>";
 
   ["finder-games", "invite-games", "watch-games"].forEach((boxId) => {
     const box = el(boxId);

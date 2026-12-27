@@ -9,8 +9,10 @@ All calls retry on 429 and 5xx with a small back-off. A hidden
 presence is not an error: it becomes the status "hidden".
 """
 
+import json
 import logging
 import time
+import uuid
 
 import requests
 
@@ -194,6 +196,10 @@ STATUS_UNKNOWN = STATUS_HIDDEN
 AUTH_ERROR = "authentication required"
 COOKIE_HINT = "Статус скрыт — нужен ROBLOX_COOKIE в .env"
 BADGE_HINT = "Значки Roblox не отдаются без входа — добавьте ROBLOX_COOKIE в .env"
+BADGE_HINT_EN = "Roblox badges are not available now."
+# The "Continue playing" row of the Roblox home page, for a logged-in user.
+DISCOVERY_URL = "https://apis.roblox.com/discovery-api/omni-recommendation"
+CONTINUE_TOPIC_ID = 100000003
 
 
 class RobloxAPIError(Exception):
@@ -509,10 +515,99 @@ class RobloxAPI:
             "badges": [badge for badge in badges if badge.get("name")],
         }
 
-    def get_user_games(self, roblox_id):
-        """Favorite and created games of a player: {'favorites', 'created'}."""
+    def get_recent_games(self, roblox_id, limit=10):
+        """Recently played games of the account behind the server cookie.
+
+        Roblox shows the "Continue playing" row only to a logged-in account,
+        so the cookie from the environment is required. The answer is
+        {'games': [...], 'status': 'ok'|'no_cookie'|'auth_denied'|'empty'|'error'}.
+        """
         rid = _as_int(roblox_id)
-        result = {"favorites": [], "created": []}
+        out = {"games": [], "status": "error"}
+        if not rid:
+            return out
+        if not self.cookie:
+            log.info("Recent games of %s: no ROBLOX_COOKIE, using public data only", rid)
+            out["status"] = "no_cookie"
+            return out
+        try:
+            data = self._request(
+                "POST",
+                DISCOVERY_URL,
+                json={"pageType": "Home", "sessionId": uuid.uuid4().hex},
+                headers={"Cookie": f".ROBLOSECURITY={self.cookie}"},
+            )
+        except RobloxAPIError as exc:
+            message = str(exc)
+            out["status"] = (
+                "auth_denied"
+                if ("401" in message or "403" in message or message == AUTH_ERROR)
+                else "error"
+            )
+            log.warning("Recent games of %s failed: %s", rid, exc)
+            return out
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except ValueError:
+                data = {}
+        universe_ids = []
+        seen = set()
+        for sort in (data or {}).get("sorts") or []:
+            if not isinstance(sort, dict):
+                continue
+            topic = str(sort.get("topic") or "").lower()
+            is_continue = sort.get("topicId") == CONTINUE_TOPIC_ID or (
+                "continue" in topic or "продолж" in topic
+            )
+            if not is_continue:
+                continue
+            for item in sort.get("recommendationList") or []:
+                if not isinstance(item, dict) or item.get("contentType") != "Game":
+                    continue
+                universe_id = _as_int(item.get("contentId"))
+                if not universe_id or universe_id in seen:
+                    continue
+                seen.add(universe_id)
+                universe_ids.append(universe_id)
+        if not universe_ids:
+            log.info("Recent games of %s: Roblox sent no continue row", rid)
+            out["status"] = "empty"
+            return out
+        try:
+            info = self._request(
+                "GET",
+                f"{GAMES_URL}/v1/games",
+                params={"universeIds": ",".join(str(i) for i in universe_ids[:limit])},
+            )
+        except RobloxAPIError as exc:
+            log.warning("Recent game names failed for %s: %s", rid, exc)
+            out["status"] = "error"
+            return out
+        by_universe = {}
+        for game in (info or {}).get("data") or []:
+            by_universe[_as_int(game.get("id"))] = game
+        for universe_id in universe_ids:
+            game = by_universe.get(universe_id) or {}
+            place_id = _as_int(game.get("rootPlaceId"))
+            if not place_id:
+                continue
+            out["games"].append(
+                {
+                    "place_id": place_id,
+                    "name": game.get("name") or f"place {place_id}",
+                    "playing": _as_int(game.get("playing")),
+                }
+            )
+            if len(out["games"]) >= limit:
+                break
+        out["status"] = "ok" if out["games"] else "empty"
+        return out
+
+    def get_user_games(self, roblox_id):
+        """Favorite, created and recent games of a player."""
+        rid = _as_int(roblox_id)
+        result = {"favorites": [], "created": [], "recent": [], "recent_status": "no_cookie"}
         if not rid:
             return result
         sources = (
@@ -536,6 +631,9 @@ class RobloxAPI:
                         "playing": _as_int(game.get("playing")),
                     }
                 )
+        recent = self.get_recent_games(rid)
+        result["recent"] = recent["games"]
+        result["recent_status"] = recent["status"]
         return result
 
     def get_place_details(self, place_id):
@@ -617,6 +715,48 @@ class RobloxAPI:
         )
         return servers
 
+    def get_server_page(self, place_id, sort_order="Asc", cursor=None, limit=100):
+        """One page of public servers: ([servers], next_page_cursor).
+
+        The caller walks the pages itself, so it never asks for the whole
+        list of a big game at once.
+        """
+        place_id = _as_int(place_id)
+        if not place_id:
+            return [], None
+        order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
+        params = {"sortOrder": order, "limit": max(1, min(100, int(limit)))}
+        if cursor:
+            params["cursor"] = str(cursor)
+        try:
+            data = self._request(
+                "GET",
+                f"{GAMES_URL}/v1/games/{place_id}/servers/Public",
+                params=params,
+            )
+        except RobloxAPIError as exc:
+            log.warning("Server page failed for %s: %s", place_id, exc)
+            return [], None
+        servers = []
+        for server in (data or {}).get("data") or []:
+            instance_id = server.get("id")
+            servers.append(
+                {
+                    "id": instance_id,
+                    "playing": _as_int(server.get("playing")),
+                    "max_players": _as_int(server.get("maxPlayers")),
+                    "ping": _as_int(server.get("ping")),
+                    "fps": server.get("fps"),
+                    "join_url": join_link(place_id, instance_id),
+                    "web_join_url": web_join_link(place_id, instance_id),
+                }
+            )
+        servers.sort(
+            key=lambda item: item["playing"] if item["playing"] is not None else 0,
+            reverse=order == "Desc",
+        )
+        return servers, (data or {}).get("nextPageCursor") or None
+
     def check_cookie(self):
         """True when the cookie is valid, False when Roblox rejects it.
 
@@ -679,27 +819,35 @@ class RobloxAPI:
     def _price_from_economy(self, asset_id):
         """(price, status) from the single-asset economy details.
 
-        A request error is not a hidden item: it becomes PRICE_UNKNOWN, so the
-        caller can retry later instead of caching a wrong answer.
+        Both economy versions are tried, so classic body parts and classic
+        clothing get a price too. A request error is not a hidden item: it
+        becomes PRICE_UNKNOWN, so the caller can retry later instead of
+        caching a wrong answer.
         """
-        try:
-            data = self._request(
-                "GET", f"{ECONOMY_URL}/v1/assets/{int(asset_id)}/details"
-            )
-        except RobloxAPIError as exc:
-            log.warning("Asset price failed for %s: %s", asset_id, exc)
-            return None, PRICE_UNKNOWN
-        data = data or {}
-        price = _as_int(data.get("PriceInRobux"))
-        if price == 0:
-            return 0, PRICE_FREE
-        if price:
-            return price, PRICE_OK
-        if data.get("IsForSale") is False:
-            return None, PRICE_OFF_SALE
-        if not data:
-            return None, PRICE_UNKNOWN
-        return None, PRICE_HIDDEN
+        aid = int(asset_id)
+        for url in (
+            f"{ECONOMY_URL}/v1/assets/{aid}/details",
+            f"{ECONOMY_URL}/v2/assets/{aid}/details",
+        ):
+            try:
+                data = self._request("GET", url)
+            except RobloxAPIError as exc:
+                log.warning("Asset price failed for %s (%s): %s", aid, url, exc)
+                continue
+            data = data or {}
+            if not data:
+                log.warning("Asset price for %s is empty (%s)", aid, url)
+                continue
+            price = _as_int(data.get("PriceInRobux"))
+            if price is None:
+                price = _as_int(data.get("Price"))
+            if price == 0:
+                return 0, PRICE_FREE
+            if price:
+                return price, PRICE_OK
+            if data.get("IsForSale") is False:
+                return None, PRICE_OFF_SALE
+        return None, PRICE_UNKNOWN
 
     def _cached_price(self, asset_id):
         """(price, status) from the price cache, or None when it is stale."""
@@ -743,6 +891,7 @@ class RobloxAPI:
                 continue
             prices[aid], self._price_status[aid] = cached
 
+        batch_failed = 0
         for start in range(0, len(pending), 100):
             chunk = pending[start:start + 100]
             try:
@@ -758,12 +907,22 @@ class RobloxAPI:
             except RobloxAPIError as exc:
                 # Do not retry each item right after a failed batch: that can
                 # make a 429 worse. Mark the chunk unknown instead of hidden.
-                log.warning("Catalog price batch failed: %s", exc)
+                log.warning(
+                    "Catalog price batch failed for %s assets: %s",
+                    len(chunk),
+                    exc,
+                )
+                batch_failed += len(chunk)
                 for aid in chunk:
                     prices.setdefault(aid, None)
                     self._price_status[aid] = PRICE_UNKNOWN
                 continue
-            for entry in (data or {}).get("data") or []:
+            entries = (data or {}).get("data") or []
+            if not entries:
+                log.warning(
+                    "Catalog price answer is empty for %s assets", len(chunk)
+                )
+            for entry in entries:
                 aid = _as_int((entry or {}).get("id"))
                 if not aid:
                     continue
@@ -785,6 +944,18 @@ class RobloxAPI:
         for aid in ids:
             prices.setdefault(aid, None)
             self._price_status.setdefault(aid, PRICE_HIDDEN)
+        if ids:
+            known = sum(
+                1
+                for aid in ids
+                if self._price_status.get(aid) in (PRICE_OK, PRICE_FREE)
+            )
+            if not known:
+                log.warning(
+                    "Roblox returned no price for %s worn items (batch errors: %s)",
+                    len(ids),
+                    batch_failed,
+                )
         return prices
 
     def _asset_meta(self, asset_id):

@@ -29,6 +29,7 @@ mode for local work exists only when ALLOW_INSECURE_DEV=1 is set.
 The bot starts this server in a background thread.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -159,6 +160,12 @@ def share_text(username, game, web_join_url=None):
         lines.append(f"Join: {web_join_url}")
     lines.append("Sent from Roblox Friends Tracker.")
     return "\n".join(lines)
+
+
+def _pack_cursor(page_cursor, offset):
+    """Opaque cursor for the Server Finder: Roblox page plus our offset."""
+    packed = json.dumps([page_cursor, int(offset)], separators=(",", ":"))
+    return base64.urlsafe_b64encode(packed.encode()).decode().rstrip("=")
 
 
 def server_slot_hint(playing, max_players):
@@ -667,12 +674,14 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         skin_unpriced = int((outfit or {}).get("unpriced") or 0)
         badges = profile.get("badges") or []
         badges_hint = None
+        badges_hint_key = None
         if not badges:
-            badges_hint = (
-                roblox_api.BADGE_HINT
-                if not getattr(api, "cookie", None)
-                else "Roblox badges are not available now."
-            )
+            if not getattr(api, "cookie", None):
+                badges_hint = roblox_api.BADGE_HINT
+                badges_hint_key = "badges_cookie"
+            else:
+                badges_hint = roblox_api.BADGE_HINT_EN
+                badges_hint_key = "badges_unavailable"
 
         place_id = snapshot.get("place_id")
         instance_id = snapshot.get("game_instance_id")
@@ -759,6 +768,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "outfit_total": skin_cost,
                 "badges": badges,
                 "badges_hint": badges_hint,
+                "badges_hint_key": badges_hint_key,
                 "game": snapshot.get("game"),
                 "place_id": place_id,
                 "game_instance_id": instance_id,
@@ -781,6 +791,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "also_on_server": also,
                 "games": friend_games,
                 "games_hint": None if friend_games else roblox_api.BADGE_HINT,
+                "games_hint_key": None if friend_games else "badges_cookie",
                 "squad_size": (len(also) + 1) if also else 1,
                 "squad_label": f"SQUAD x{len(also) + 1}" if also else None,
                 "server": server,
@@ -1109,16 +1120,46 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify({"error": "place_id is missing"}), 400
         order = "Desc" if (request.args.get("sort") or "").lower().startswith("desc") else "Asc"
         try:
+            limit = int(request.args.get("limit") or 12)
+        except (TypeError, ValueError):
+            limit = 12
+        limit = max(1, min(50, limit))
+        # The cursor keeps the Roblox page and our offset inside that page,
+        # so a 12-card slice never drops the rest of the page.
+        page_cursor = None
+        offset = 0
+        raw_cursor = (request.args.get("cursor") or "").strip()
+        if raw_cursor:
+            try:
+                packed = base64.urlsafe_b64decode(raw_cursor + "===").decode()
+                saved = json.loads(packed)
+                page_cursor = saved[0] or None
+                offset = max(0, int(saved[1] or 0))
+            except (ValueError, TypeError, UnicodeDecodeError):
+                page_cursor, offset = None, 0
+        try:
             place = api.get_place_details(place_id)
         except roblox_api.RobloxAPIError as exc:
             log.warning("Place details failed for %s: %s", place_id, exc)
             place = None
+        except Exception as exc:
+            log.warning("Place details failed for %s: %s", place_id, exc)
+            place = None
         try:
-            servers = api.get_game_servers(place_id, sort_order=order)
-        except roblox_api.RobloxAPIError as exc:
+            page, next_page = api.get_server_page(
+                place_id, sort_order=order, cursor=page_cursor
+            )
+        except Exception as exc:
             log.warning("Server list failed for %s: %s", place_id, exc)
-            servers = []
-        for server in servers:
+            page, next_page = [], None
+        chunk = page[offset:offset + limit]
+        next_offset = offset + len(chunk)
+        next_cursor = None
+        if next_offset < len(page):
+            next_cursor = _pack_cursor(page_cursor, next_offset)
+        elif next_page:
+            next_cursor = _pack_cursor(next_page, 0)
+        for server in chunk:
             server["slot_hint"] = server_slot_hint(
                 server.get("playing"), server.get("max_players")
             )
@@ -1128,7 +1169,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "sort": order.lower(),
                 "name": (place or {}).get("name"),
                 "max_players": (place or {}).get("max_players"),
-                "servers": servers[:50],
+                "servers": chunk,
+                "returned": len(chunk),
+                "next_cursor": next_cursor,
             }
         )
 
@@ -1253,6 +1296,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             "roblox_name": settings.get("roblox_name"),
             "favorites": [],
             "created": [],
+            "recent": [],
+            "recent_status": "no_cookie",
+            "has_cookie": bool(getattr(api, "cookie", None)),
             "friends": friends,
             "cached": False,
         }
@@ -1260,16 +1306,47 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify(payload)
         cached = my_games_cache.get(int(roblox_id))
         if cached and time.time() - cached[0] < my_games_ttl:
-            payload.update(cached[1])
+            games = cached[1]
             payload["cached"] = True
-            return jsonify(payload)
-        try:
-            games = api.get_user_games(int(roblox_id))
-        except Exception as exc:
-            log.warning("User games failed for %s: %s", roblox_id, exc)
-            games = {"favorites": [], "created": []}
-        my_games_cache[int(roblox_id)] = (time.time(), games)
-        payload.update(games)
+        else:
+            try:
+                games = api.get_user_games(int(roblox_id))
+            except Exception as exc:
+                log.warning("User games failed for %s: %s", roblox_id, exc)
+                games = {
+                    "favorites": [],
+                    "created": [],
+                    "recent": [],
+                    "recent_status": "error",
+                }
+            my_games_cache[int(roblox_id)] = (time.time(), games)
+        # The same place can be a favorite, a created game and a recent one.
+        seen = set()
+        for key in ("recent", "favorites", "created"):
+            items = []
+            for item in games.get(key) or []:
+                try:
+                    pid = int(item.get("place_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not pid or pid in seen:
+                    continue
+                seen.add(pid)
+                items.append(
+                    {
+                        "place_id": pid,
+                        "name": item.get("name") or f"place {pid}",
+                        "playing": item.get("playing"),
+                    }
+                )
+            payload[key] = items
+        payload["recent_status"] = games.get("recent_status") or (
+            "ok" if payload["recent"] else "no_cookie"
+        )
+        if payload["recent_status"] not in (
+            "ok", "no_cookie", "auth_denied", "empty", "error"
+        ):
+            payload["recent_status"] = "error"
         return jsonify(payload)
 
     @app.post("/api/link")
