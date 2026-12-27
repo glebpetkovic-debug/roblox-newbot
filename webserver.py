@@ -629,6 +629,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             wearing_items = list(wearing.get("items") or [])
         skin_cost = int((outfit or {}).get("total") or 0)
         skin_priced = int((outfit or {}).get("priced") or 0)
+        skin_unpriced = int((outfit or {}).get("unpriced") or 0)
         badges = profile.get("badges") or []
         badges_hint = None
         if not badges:
@@ -679,6 +680,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "skin_cost": skin_cost,
                 "skin_items": len(wearing_items),
                 "skin_priced": skin_priced,
+                "outfit_unpriced": skin_unpriced,
                 "outfit_total": skin_cost,
                 "badges": badges,
                 "badges_hint": badges_hint,

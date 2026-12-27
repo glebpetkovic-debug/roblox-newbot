@@ -113,6 +113,7 @@
   border: 1px solid rgba(255, 210, 122, .25);
 }
 .outfit-total b { color: #ffd27a; }
+.outfit-note { margin: -4px 0 10px; font-size: 12px; color: var(--muted); }
 
 /* game chips of the linked account */
 

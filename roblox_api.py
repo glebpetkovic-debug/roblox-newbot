@@ -80,6 +80,11 @@ PRICE_OK = "ok"
 PRICE_FREE = "free"
 PRICE_OFF_SALE = "off_sale"
 PRICE_HIDDEN = "hidden"
+# The request failed (for example a 429). The item is not known to be hidden.
+PRICE_UNKNOWN = "unknown"
+
+# A looked-up price stays in the local cache for this many seconds.
+PRICE_CACHE_SECONDS = 900
 
 # Asset type ids of the economy API, as a fallback for a slot name.
 ASSET_SLOTS = {
@@ -205,6 +210,9 @@ class RobloxAPI:
         self._csrf_token = None
         self._asset_cache = {}
         self._price_status = {}
+        # {asset_id: (price, status, timestamp)} - avoids repeat price calls.
+        self._price_cache = {}
+        self._price_now = time.time
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -669,14 +677,18 @@ class RobloxAPI:
         return counts
 
     def _price_from_economy(self, asset_id):
-        """(price, status) from the single-asset economy details."""
+        """(price, status) from the single-asset economy details.
+
+        A request error is not a hidden item: it becomes PRICE_UNKNOWN, so the
+        caller can retry later instead of caching a wrong answer.
+        """
         try:
             data = self._request(
                 "GET", f"{ECONOMY_URL}/v1/assets/{int(asset_id)}/details"
             )
         except RobloxAPIError as exc:
             log.warning("Asset price failed for %s: %s", asset_id, exc)
-            return None, PRICE_HIDDEN
+            return None, PRICE_UNKNOWN
         data = data or {}
         price = _as_int(data.get("PriceInRobux"))
         if price == 0:
@@ -685,13 +697,34 @@ class RobloxAPI:
             return price, PRICE_OK
         if data.get("IsForSale") is False:
             return None, PRICE_OFF_SALE
+        if not data:
+            return None, PRICE_UNKNOWN
         return None, PRICE_HIDDEN
+
+    def _cached_price(self, asset_id):
+        """(price, status) from the price cache, or None when it is stale."""
+        entry = self._price_cache.get(int(asset_id))
+        if not entry:
+            return None
+        price, status, stamp = entry
+        if self._price_now() - stamp > PRICE_CACHE_SECONDS:
+            return None
+        return price, status
+
+    def _remember_price(self, asset_id, price, status):
+        """Keep a price for PRICE_CACHE_SECONDS and publish its status."""
+        aid = int(asset_id)
+        self._price_cache[aid] = (price, status, self._price_now())
+        self._price_status[aid] = status
 
     def get_asset_prices(self, asset_ids):
         """{asset_id: price in Robux or None}, with a batch catalog call.
 
-        The status of every item is kept in self._price_status: ok, free,
-        off_sale or hidden.
+        Fresh prices come from self._price_cache, so a repeated lookup of the
+        same item does not call Roblox again. The status of every item stays in
+        self._price_status: ok, free, off_sale, hidden or unknown. "unknown"
+        means the request failed (a 429 for example); it is not hidden and it
+        is not cached.
         """
         prices = {}
         ids = []
@@ -702,8 +735,16 @@ class RobloxAPI:
                 continue
         ids = sorted(set(ids))
 
-        for start in range(0, len(ids), 100):
-            chunk = ids[start:start + 100]
+        pending = []
+        for aid in ids:
+            cached = self._cached_price(aid)
+            if cached is None:
+                pending.append(aid)
+                continue
+            prices[aid], self._price_status[aid] = cached
+
+        for start in range(0, len(pending), 100):
+            chunk = pending[start:start + 100]
             try:
                 data = self._request(
                     "POST",
@@ -715,7 +756,12 @@ class RobloxAPI:
                     },
                 )
             except RobloxAPIError as exc:
+                # Do not retry each item right after a failed batch: that can
+                # make a 429 worse. Mark the chunk unknown instead of hidden.
                 log.warning("Catalog price batch failed: %s", exc)
+                for aid in chunk:
+                    prices.setdefault(aid, None)
+                    self._price_status[aid] = PRICE_UNKNOWN
                 continue
             for entry in (data or {}).get("data") or []:
                 aid = _as_int((entry or {}).get("id"))
@@ -723,17 +769,18 @@ class RobloxAPI:
                     continue
                 price, status = _price_from_catalog(entry)
                 prices[aid] = price
-                self._price_status[aid] = status
+                self._remember_price(aid, price, status)
 
         # A second, cheaper call covers items the catalog did not return.
-        for aid in ids:
-            if prices.get(aid) is not None:
-                continue
-            if self._price_status.get(aid) in (PRICE_FREE, PRICE_OFF_SALE):
+        for aid in pending:
+            if aid in prices:
                 continue
             price, status = self._price_from_economy(aid)
             prices[aid] = price
-            self._price_status[aid] = status
+            if status == PRICE_UNKNOWN:
+                self._price_status[aid] = status
+            else:
+                self._remember_price(aid, price, status)
 
         for aid in ids:
             prices.setdefault(aid, None)
@@ -789,6 +836,7 @@ class RobloxAPI:
         prices = self.get_asset_prices(ids) if ids else {}
         total = 0
         priced = 0
+        unpriced = 0
         for item in items:
             aid = item["id"]
             price = prices.get(aid)
@@ -803,9 +851,19 @@ class RobloxAPI:
             item["price_status"] = status
             if price:
                 total += int(price)
-            if price is not None:
                 priced += 1
-        return {"items": items, "total": total, "count": len(items), "priced": priced}
+            elif status == PRICE_FREE:
+                priced += 1
+            else:
+                # Hidden, off-sale or unknown: the total skips it.
+                unpriced += 1
+        return {
+            "items": items,
+            "total": total,
+            "count": len(items),
+            "priced": priced,
+            "unpriced": unpriced,
+        }
 
     def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE):
         """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'."""

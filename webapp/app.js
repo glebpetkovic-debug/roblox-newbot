@@ -135,6 +135,7 @@ const I18N = {
     share_passport: "Share Passport",
     avatar_inspector: "Avatar Inspector",
     skin_cost: "Skin cost: {cost} R$ · {items} items",
+    outfit_note: "{count} items are not included in the total: hidden, off-sale or price unknown.",
     item_unavailable: "The item list is not available.",
     previous_item: "Previous item",
     next_item: "Next item",
@@ -342,6 +343,7 @@ const I18N = {
     share_passport: "Поделиться паспортом",
     avatar_inspector: "Разбор аватара",
     skin_cost: "Цена образа: {cost} R$ · предметов: {items}",
+    outfit_note: "{count} предметов не входят в сумму: скрытые, не в продаже или цена неизвестна.",
     item_unavailable: "Список предметов недоступен.",
     previous_item: "Предыдущий предмет",
     next_item: "Следующий предмет",
@@ -804,8 +806,28 @@ function priceLabel(item) {
   if (item.price_status === "free" || item.price === 0) return t("price_free");
   if (item.price_status === "off_sale") return t("price_off_sale");
   if (item.price_status === "hidden") return t("price_hidden");
+  if (item.price_status === "unknown") return t("price_unknown");
   if (item.price != null) return fmt(item.price) + " R$";
   return t("price_unknown");
+}
+
+// The total counts only items with a known price. Hidden or off-sale items do
+// not zero it; a note tells how many items are missing from the sum.
+function outfitCostText(friend) {
+  const items = friend.skin_items || 0;
+  if (!items) return "—";
+  const total = friend.outfit_total != null ? friend.outfit_total : (friend.skin_cost || 0);
+  const priced = friend.skin_priced != null ? friend.skin_priced : items;
+  if (!priced) return t("price_unknown");
+  if (!total) return t("price_free");
+  return fmt(total) + " R$";
+}
+
+function outfitNote(friend) {
+  const unpriced = friend.outfit_unpriced || 0;
+  if (!unpriced) return "";
+  return '<p class="outfit-note">' +
+    escapeHtml(t("outfit_note", { count: fmt(unpriced) })) + "</p>";
 }
 
 function renderFriend(friend) {
@@ -906,7 +928,8 @@ function renderFriend(friend) {
   const description = (friend.description || "").trim();
   const age = accountAge(friend.created);
   const ageText = age != null ? fmt(age) + " " + t("days") : "—";
-  const costText = friend.skin_cost ? fmt(friend.skin_cost) + " R$" : (friend.skin_items ? t("price_free") : "—");
+  const costText = outfitCostText(friend);
+  const costNote = outfitNote(friend);
 
   el("detail-body").innerHTML =
     '<section class="hero">' +
@@ -942,12 +965,14 @@ function renderFriend(friend) {
       '<div class="row"><span>' + t("followers") + "</span><b>" + fmt(friend.followers) + "</b></div>" +
       '<div class="row"><span>' + t("following") + "</span><b>" + fmt(friend.followings) + "</b></div>" +
       '<div class="row"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
+      costNote +
       '<div class="actions"><button class="btn ghost share-passport" type="button">' + t("share_passport") + "</button></div>" +
     "</section>" +
 
     '<section class="panel">' +
       "<h3>" + t("avatar_inspector") + "</h3>" +
       '<div class="outfit-total"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
+      costNote +
       (wearing
         ? '<div class="inspector" id="inspector"></div>'
         : '<p class="muted small">' + t("item_unavailable") + "</p>") +
