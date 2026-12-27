@@ -18,6 +18,6 @@ services:
       - key: ROBLOX_COOKIE
         sync: false
       - key: DB_PATH
-        value: /tmp/tracker.db
+        value: /var/data/tracker.db
       - key: DEFAULT_INTERVAL_SECONDS
         value: "300"

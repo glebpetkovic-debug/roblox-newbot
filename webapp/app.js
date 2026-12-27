@@ -86,6 +86,12 @@ const I18N = {
     subtitle_admin: "Owner panel",
     subtitle_detail: "Player card",
     no_user: "No user_id. Open the Mini App from the bot.",
+    auth_fail: "The bot rejected this session.",
+    diag: "Check: initData {initData}, user {user}, source {source}.",
+    load_more: "Load more",
+    friend_games: "Games of this player",
+    no_friend_games: "This player has no public games or hides them.",
+    playing_now: "now",
     load_list_fail: "Could not load the list: ",
     load_profile_fail: "Could not load the profile: ",
     server_unreachable: "the Mini App server is not reachable. Check that the bot runs.",
@@ -294,6 +300,12 @@ const I18N = {
     subtitle_admin: "Панель владельца",
     subtitle_detail: "Карточка игрока",
     no_user: "Нет user_id. Откройте Mini App из бота.",
+    auth_fail: "Бот отклонил эту сессию.",
+    diag: "Проверка: initData — {initData}, user — {user}, источник — {source}.",
+    load_more: "Показать ещё",
+    friend_games: "Игры этого игрока",
+    no_friend_games: "У игрока нет публичных игр или они скрыты.",
+    playing_now: "сейчас",
     load_list_fail: "Не удалось загрузить список: ",
     load_profile_fail: "Не удалось загрузить профиль: ",
     server_unreachable: "сервер Mini App недоступен. Проверьте, что бот запущен.",
@@ -471,10 +483,126 @@ function slotText(hint) {
 
 const params = new URLSearchParams(location.search);
 const startId = params.get("roblox_id");
-const initData = (tg && tg.initData) || params.get("initData") || "";
-let userId = params.get("user_id") || (tg && tg.initDataUnsafe && tg.initDataUnsafe.user
-  ? String(tg.initDataUnsafe.user.id)
-  : "");
+const SESSION_KEY = "rf-session";
+const SESSION_TTL = 24 * 60 * 60 * 1000;
+let initData = "";
+let userId = "";
+let sessionFrom = "";
+
+// Telegram puts initData in the URL hash for t.me links.
+function hashInitData() {
+  const sources = [location.hash.replace(/^#/, ""), params.get("tgWebAppData") || ""];
+  for (const raw of sources) {
+    if (!raw) continue;
+    const text = raw.trim().replace(/^\?/, "");
+    if (text.indexOf("hash=") === -1 && text.indexOf("auth_date=") === -1) continue;
+    try {
+      return decodeURIComponent(text);
+    } catch (err) {
+      return text;
+    }
+  }
+  return "";
+}
+
+function initDataUser(raw) {
+  if (!raw) return null;
+  for (const part of raw.split("&")) {
+    if (part.indexOf("user=") !== 0) continue;
+    try {
+      const user = JSON.parse(decodeURIComponent(part.slice(5)));
+      return user && user.id ? user : null;
+    } catch (err) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function savedSession() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    if (!data || !data.user_id) return null;
+    if (data.ts && Date.now() - data.ts > SESSION_TTL) return null;
+    return data;
+  } catch (err) {
+    return null;
+  }
+}
+
+function rememberSession() {
+  if (!userId) return;
+  try {
+    const payload = JSON.stringify({ user_id: userId, ts: Date.now() });
+    sessionStorage.setItem(SESSION_KEY, payload);
+    localStorage.setItem(SESSION_KEY, payload);
+  } catch (err) {
+    // Private mode: the session simply is not remembered.
+  }
+}
+
+// Order: Telegram user, signed initData, t.me hash, bot link, last good session.
+function syncSession() {
+  const api = window.Telegram && window.Telegram.WebApp;
+  const unsafe = api && api.initDataUnsafe && api.initDataUnsafe.user;
+  initData =
+    (api && api.initData) || initData || params.get("initData") || hashInitData() || "";
+  const fromInit = initDataUser(initData);
+  if (unsafe && unsafe.id) {
+    userId = String(unsafe.id);
+    sessionFrom = "telegram";
+  } else if (fromInit) {
+    userId = String(fromInit.id);
+    sessionFrom = "initData";
+  } else if (params.get("user_id") && params.get("sig")) {
+    userId = String(params.get("user_id"));
+    sessionFrom = "link";
+  } else {
+    const saved = savedSession();
+    if (saved) {
+      userId = String(saved.user_id);
+      sessionFrom = "saved";
+    }
+  }
+  return userId;
+}
+
+function hasTelegramUser() {
+  const api = window.Telegram && window.Telegram.WebApp;
+  if (api && api.initDataUnsafe && api.initDataUnsafe.user) return true;
+  return Boolean(initDataUser(initData));
+}
+
+function sessionHint() {
+  return t("diag", {
+    initData: initData ? t("yes") : t("no"),
+    user: hasTelegramUser() ? t("yes") : t("no"),
+    source: sessionFrom || "—",
+  });
+}
+
+function waitSession(ms) {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const check = () => {
+      syncSession();
+      if (userId || Date.now() - started > ms) resolve(userId);
+      else setTimeout(check, 200);
+    };
+    check();
+  });
+}
+
+function signedQuery(id) {
+  const query = new URLSearchParams();
+  if (userId) query.set("user_id", userId);
+  const sig = params.get("sig");
+  if (sig) query.set("sig", sig);
+  if (id != null) query.set("roblox_id", id);
+  return query.toString();
+}
+
 let currentId = null;
 let allFriends = [];
 let lastFriend = null;
@@ -511,8 +639,27 @@ function apiUrl(path, extra) {
   const query = new URLSearchParams(extra || {});
   if (userId) query.set("user_id", userId);
   if (initData) query.set("initData", initData);
+  const sig = params.get("sig");
+  if (sig) query.set("sig", sig);
   const text = query.toString();
   return text ? path + "?" + text : path;
+}
+
+// Same URL with the freshest session values.
+function withSession(url) {
+  try {
+    const link = new URL(url, location.href);
+    const set = (key, value) => {
+      if (value) link.searchParams.set(key, value);
+      else link.searchParams.delete(key);
+    };
+    set("user_id", userId);
+    set("initData", initData);
+    set("sig", params.get("sig"));
+    return link.pathname + link.search;
+  } catch (err) {
+    return url;
+  }
 }
 
 function apiHeaders() {
@@ -527,13 +674,21 @@ async function fetchJson(url, options) {
   const settings = options || {};
   let res;
   try {
-    res = await fetch(url, {
+    res = await fetch(withSession(url), {
       method: settings.method || "GET",
       headers: Object.assign(apiHeaders(), settings.body ? { "Content-Type": "application/json" } : {}),
       body: settings.body ? JSON.stringify(settings.body) : undefined,
     });
   } catch (err) {
     throw new Error(t("server_unreachable"));
+  }
+
+  // Telegram may fill initData a moment after the page load. Try once more.
+  if (res.status === 401 && !settings.retried) {
+    syncSession();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    syncSession();
+    return fetchJson(url, Object.assign({}, settings, { retried: true }));
   }
 
   const text = await res.text();
@@ -544,7 +699,9 @@ async function fetchJson(url, options) {
     throw new Error(t("bad_answer", { code: res.status }));
   }
 
+  if (res.status === 401) throw new Error(t("auth_fail") + " " + sessionHint());
   if (!res.ok) throw new Error(data.error || t("server_error", { code: res.status }));
+  rememberSession();
   return data;
 }
 
@@ -564,12 +721,12 @@ function setActiveTab(name) {
 }
 
 function openDetail(id) {
-  history.replaceState(null, "", "?user_id=" + encodeURIComponent(userId) + "&roblox_id=" + id);
+  history.replaceState(null, "", "?" + signedQuery(id));
   loadFriend(id);
 }
 
 function closeDetail() {
-  history.replaceState(null, "", "?user_id=" + encodeURIComponent(userId));
+  history.replaceState(null, "", "?" + signedQuery());
   detailView.classList.add("hidden");
   friendsView.classList.remove("hidden");
   statsView.classList.add("hidden");
@@ -662,6 +819,24 @@ function dotClass(status) {
 }
 
 // The badge already shows the status. This line adds game and session time.
+function friendGamesBlock(friend) {
+  const games = friend.games || [];
+  const head = "<h3>" + t("friend_games") + "</h3>";
+  if (!games.length) {
+    return '<section class="panel">' + head +
+      '<p class="muted small">' + escapeHtml(friend.games_hint || t("no_friend_games")) + "</p></section>";
+  }
+  const rows = games.map((item) =>
+    '<div class="row"><span>' + escapeHtml(item.name || "place " + item.place_id) +
+    (item.current ? ' <span class="badge">' + t("playing_now") + "</span>" : "") +
+    '</span><span class="game-actions">' +
+      '<button class="chip gf-finder" type="button" data-place="' + item.place_id + '">' + t("finder_title") + "</button>" +
+      '<button class="chip gf-watch" type="button" data-place="' + item.place_id + '">' + t("place_watch_go") + "</button>" +
+    "</span></div>"
+  ).join("");
+  return '<section class="panel">' + head + '<div class="gf-list">' + rows + "</div></section>";
+}
+
 function gameLine(friend) {
   if (friend.status !== "in_game" || !friend.game) return "";
   const parts = [friend.game];
@@ -759,10 +934,11 @@ function renderList() {
 async function loadFriends() {
   clearError();
   friendList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+  if (!userId) await waitSession(3000);
   if (!userId) {
     friendList.innerHTML = "";
     el("friends-empty").classList.remove("hidden");
-    showError(t("no_user"));
+    showError(t("no_user") + " " + sessionHint());
     return;
   }
 
@@ -969,6 +1145,8 @@ function renderFriend(friend) {
       '<div class="actions"><button class="btn ghost share-passport" type="button">' + t("share_passport") + "</button></div>" +
     "</section>" +
 
+    friendGamesBlock(friend) +
+
     '<section class="panel">' +
       "<h3>" + t("avatar_inspector") + "</h3>" +
       '<div class="outfit-total"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
@@ -1049,6 +1227,26 @@ function renderFriend(friend) {
       shareOrCopy(lines.join("\n"));
     });
   }
+
+  // Games of this player: one tap sends the place to a tool.
+  el("detail-body").querySelectorAll(".gf-finder").forEach((button) => {
+    button.addEventListener("click", () => {
+      const place = button.dataset.place || "";
+      closeDetail();
+      switchView("tools");
+      el("finder-place").value = place;
+      loadServers();
+    });
+  });
+  el("detail-body").querySelectorAll(".gf-watch").forEach((button) => {
+    button.addEventListener("click", () => {
+      const place = button.dataset.place || "";
+      el("watch-place").value = place;
+      closeDetail();
+      switchView("tools");
+      savePlaceWatch(place, false);
+    });
+  });
 
   if (el("inspector") && (friend.wearing || []).length) {
     paintInspector(friend);
@@ -1279,7 +1477,7 @@ async function loadRadar() {
   el("radar-body").innerHTML = '<p class="muted small">' + t("radar_loading") + "</p>";
   if (!userId) {
     el("radar-body").innerHTML = "";
-    showError(t("no_user"));
+    showError(t("no_user") + " " + sessionHint());
     return;
   }
   try {
@@ -1456,7 +1654,7 @@ async function loadStats() {
   el("stats-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   if (!userId) {
     el("stats-body").innerHTML = "";
-    showError(t("no_user"));
+    showError(t("no_user") + " " + sessionHint());
     return;
   }
   try {
@@ -1497,6 +1695,31 @@ function serverCard(item) {
   );
 }
 
+const FINDER_PAGE = 12;
+let finderAll = [];
+let finderShown = 0;
+let finderToken = 0;
+let finderTimer = null;
+
+// Paint the next slice only. Hundreds of cards make Telegram slow.
+function drawServers(count) {
+  const list = el("finder-list");
+  if (!list) return;
+  const next = Math.min(finderAll.length, finderShown + count);
+  list.insertAdjacentHTML(
+    "beforeend",
+    finderAll.slice(finderShown, next).map(serverCard).join("")
+  );
+  finderShown = next;
+  list.querySelectorAll(".share").forEach((button) => {
+    if (button.dataset.bound) return;
+    button.dataset.bound = "1";
+    button.addEventListener("click", () => shareOrCopy(button.dataset.share || ""));
+  });
+  const more = el("finder-more");
+  if (more) more.classList.toggle("hidden", finderShown >= finderAll.length);
+}
+
 async function loadServers() {
   const place = (el("finder-place").value || "").trim();
   const sort = el("finder-sort").value || "asc";
@@ -1504,21 +1727,36 @@ async function loadServers() {
     el("finder-body").innerHTML = '<p class="muted small">' + t("enter_place") + "</p>";
     return;
   }
+  const token = ++finderToken;
   el("finder-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   try {
     const data = await fetchJson(
       apiUrl("/api/servers", { place_id: place, sort: sort })
     );
+    if (token !== finderToken) return;
     shareName = data.name || "";
-    const rows = (data.servers || []).map(serverCard).join("");
+    const servers = (data.servers || []).slice();
+    servers.sort((a, b) => {
+      const left = a.playing == null ? -1 : Number(a.playing);
+      const right = b.playing == null ? -1 : Number(b.playing);
+      return sort === "desc" ? right - left : left - right;
+    });
+    finderAll = servers;
+    finderShown = 0;
     el("finder-body").innerHTML =
       '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
-      " · " + t("servers", { count: fmt((data.servers || []).length) }) + "</p>" +
-      (rows || '<p class="muted small">' + t("no_servers") + "</p>");
-    el("finder-body").querySelectorAll(".share").forEach((button) => {
-      button.addEventListener("click", () => shareOrCopy(button.dataset.share || ""));
-    });
+      " · " + t("servers", { count: fmt(servers.length) }) + "</p>" +
+      '<div id="finder-list"></div>' +
+      '<div class="actions"><button class="btn ghost hidden" id="finder-more" type="button">' +
+        t("load_more") + "</button></div>";
+    if (!servers.length) {
+      el("finder-list").innerHTML = '<p class="muted small">' + t("no_servers") + "</p>";
+      return;
+    }
+    el("finder-more").addEventListener("click", () => drawServers(FINDER_PAGE));
+    drawServers(FINDER_PAGE);
   } catch (err) {
+    if (token !== finderToken) return;
     el("finder-body").innerHTML = "";
     showError(t("load_servers_fail") + err.message);
   }
@@ -1592,7 +1830,10 @@ async function savePlaceWatch(place, remove) {
   }
 }
 
-el("finder-go").addEventListener("click", loadServers);
+el("finder-go").addEventListener("click", () => {
+  clearTimeout(finderTimer);
+  finderTimer = setTimeout(loadServers, 150);
+});
 el("invite-go").addEventListener("click", makeInvite);
 el("watch-go").addEventListener("click", () => {
   const place = (el("watch-place").value || "").trim();
@@ -1951,7 +2192,12 @@ window.addEventListener("resize", () => {
 
 /* ---------- start ---------- */
 
+syncSession();
 applyStaticLanguage();
+if (tg && tg.onEvent) {
+  // initData can arrive after the first paint.
+  tg.onEvent("themeChanged", syncSession);
+}
 
 loadMe().then(() => {
   loadFriends().then(() => {

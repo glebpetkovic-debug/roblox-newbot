@@ -13,6 +13,8 @@
 Когда друг в игре, у уведомления есть кнопка входа в его сервер.
 """
 
+import hashlib
+import hmac
 import html
 import io
 import json
@@ -35,7 +37,7 @@ from telebot.types import (
 
 import activity
 import roblox_api
-from database import DEFAULT_INTERVAL, SQLiteBackend, TrackerDB
+from database import DEFAULT_INTERVAL, SQLiteBackend, TrackerDB, resolve_db_path
 from webserver import start_web_server
 
 load_dotenv()
@@ -47,7 +49,7 @@ logging.basicConfig(
 log = logging.getLogger("tracker")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-DB_PATH = os.getenv("DB_PATH", "tracker.db")
+DB_PATH = resolve_db_path()
 ENV_INTERVAL = int(os.getenv("DEFAULT_INTERVAL_SECONDS", str(DEFAULT_INTERVAL)))
 ROBLOX_COOKIE = os.getenv("ROBLOX_COOKIE", "").strip()
 
@@ -320,6 +322,14 @@ def build_avatar_message(username, new_items, removed_count=0):
     return "\n".join(lines)
 
 
+def session_sig(chat_id):
+    """Signature of a Mini App link, so a valid bot link needs no initData."""
+    if not chat_id or not BOT_TOKEN:
+        return ""
+    message = f"webapp:{int(chat_id)}".encode()
+    return hmac.new(BOT_TOKEN.encode(), message, hashlib.sha256).hexdigest()
+
+
 def mini_app_url(chat_id=None, roblox_id=None):
     """Ссылка на Mini App или None, если WEBAPP_URL не задан."""
     base = public_webapp_url()
@@ -329,6 +339,9 @@ def mini_app_url(chat_id=None, roblox_id=None):
     params = []
     if chat_id:
         params.append(f"user_id={int(chat_id)}")
+        sig = session_sig(chat_id)
+        if sig:
+            params.append(f"sig={sig}")
     if roblox_id:
         params.append(f"roblox_id={int(roblox_id)}")
     if params:
@@ -338,11 +351,11 @@ def mini_app_url(chat_id=None, roblox_id=None):
 
 # ---------- keyboards ----------
 
-def main_menu():
+def main_menu(chat_id=None):
     keyboard = ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.row(KeyboardButton(MENU_ADD), KeyboardButton(MENU_LIST))
     keyboard.row(KeyboardButton(MENU_CHECK), KeyboardButton(MENU_INTERVAL))
-    url = mini_app_url()
+    url = mini_app_url(chat_id)
     if url and url.startswith("https://"):
         # Reply keyboard button opens the Mini App directly.
         mini = KeyboardButton(MENU_MINI, web_app=WebAppInfo(url=url))
@@ -1191,7 +1204,7 @@ def send_menu(chat_id, text):
         text,
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=main_menu(),
+        reply_markup=main_menu(chat_id),
     )
 
 
@@ -1679,6 +1692,17 @@ def main():
         )
         db = TrackerDB(DB_PATH, backend=SQLiteBackend(DB_PATH)).init_db()
     log.info("Хранилище: %s", getattr(db, "name", "sqlite"))
+    log.info("Путь к базе: %s", DB_PATH)
+    try:
+        friends = db.all_friends()
+        chats = {int(row["user_id"]) for row in friends}
+        log.info(
+            "Сохранённые цели: %s игроков у %s чатов.",
+            len(friends),
+            len(chats),
+        )
+    except Exception:
+        log.warning("Не могу посчитать сохранённые цели", exc_info=True)
 
     api = roblox_api.RobloxAPI(cookie=ROBLOX_COOKIE)
     bot = TeleBot(BOT_TOKEN)

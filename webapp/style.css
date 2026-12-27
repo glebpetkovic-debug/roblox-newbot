@@ -137,6 +137,13 @@
 .game-chip-name { font-size: 12px; font-weight: 700; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .game-chip-id { font-size: 10px; color: var(--muted); }
 
+/* games of one friend on the detail card */
+
+.gf-list { display: grid; gap: 6px; margin-top: 6px; }
+.gf-list .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.game-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.game-actions .chip { font-size: 11px; padding: 4px 8px; }
+
 /* game update events */
 
 .update-item {

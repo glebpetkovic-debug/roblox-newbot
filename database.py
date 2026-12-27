@@ -32,6 +32,42 @@ log = logging.getLogger("tracker.db")
 
 DEFAULT_INTERVAL = 300  # seconds
 
+
+def _writable(folder):
+    """True when the bot may create a SQLite file in this folder."""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".db_write_test")
+        with open(probe, "w", encoding="utf-8") as handle:
+            handle.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def resolve_db_path(path=None):
+    """SQLite file that survives a restart when a disk is mounted.
+
+    DB_PATH and DATABASE_PATH win. Otherwise the first writable
+    persistent folder is used, and the project data folder is the safe
+    last resort so a deploy never writes into a temporary directory.
+    """
+    explicit = (path or os.getenv("DB_PATH") or os.getenv("DATABASE_PATH") or "").strip()
+    if explicit:
+        folder = os.path.dirname(os.path.abspath(explicit)) or "."
+        if _writable(folder):
+            return explicit
+    here = os.path.dirname(os.path.abspath(__file__))
+    for candidate in (
+        "/var/data/tracker.db",
+        "/data/tracker.db",
+        os.path.join(here, "data", "tracker.db"),
+    ):
+        if _writable(os.path.dirname(candidate)):
+            return candidate
+    return explicit or "tracker.db"
+
 TABLES = (
     "friends",
     "settings",
@@ -462,7 +498,7 @@ def make_backend(path=None, database_url=None, turso_url=None, turso_token=None)
     database_url = (database_url or os.getenv("DATABASE_URL", "")).strip()
     turso_url = (turso_url or os.getenv("TURSO_DATABASE_URL", "")).strip()
     turso_token = (turso_token or os.getenv("TURSO_AUTH_TOKEN", "")).strip()
-    path = path or os.getenv("DB_PATH", "tracker.db")
+    path = path or resolve_db_path()
 
     if database_url.startswith(("postgres://", "postgresql://")):
         return PostgresBackend(database_url)
@@ -476,7 +512,7 @@ def make_backend(path=None, database_url=None, turso_url=None, turso_token=None)
 class TrackerDB:
     """One small wrapper. A new connection per call keeps threads safe."""
 
-    def __init__(self, path="tracker.db", backend=None, **options):
+    def __init__(self, path=None, backend=None, **options):
         self.backend = backend or make_backend(path, **options)
         self.path = getattr(self.backend, "path", self.backend.name)
         self.name = self.backend.name

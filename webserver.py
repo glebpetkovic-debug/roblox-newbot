@@ -133,6 +133,23 @@ def check_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     return user
 
 
+def check_webapp_sig(user_id, sig, bot_token):
+    """True for a Mini App link the bot itself signed.
+
+    A Telegram WebView always sends initData, but a plain browser link
+    does not. The bot adds ?user_id=..&sig=.. to such links.
+    """
+    if not user_id or not sig or not bot_token:
+        return False
+    try:
+        chat_id = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    message = f"webapp:{chat_id}".encode()
+    expected = hmac.new(bot_token.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, str(sig))
+
+
 def share_text(username, game, web_join_url=None):
     """Text for 'Invite to party / Share server'."""
     name = username or "A friend"
@@ -304,6 +321,21 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return None
         return check_init_data(init_data_from_request(), token)
 
+    def link_user():
+        """Chat id from a signed Mini App link, or None."""
+        if not init_data_check or not token:
+            return None
+        raw = request.args.get("user_id")
+        sig = request.args.get("sig")
+        if not raw and request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            raw = body.get("user_id")
+            sig = body.get("sig")
+        if raw and str(raw).strip().isdigit():
+            if check_webapp_sig(int(str(raw).strip()), sig, token):
+                return int(str(raw).strip())
+        return None
+
     def resolve_user_id():
         """Chat id from the signed initData, or None.
 
@@ -322,6 +354,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             except Exception:  # a name must never block a call
                 log.warning("Could not remember the chat", exc_info=True)
             return int(user["id"])
+        signed = link_user()
+        if signed:
+            return signed
         if strict:
             return None
         raw = request.args.get("user_id")
@@ -342,7 +377,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 jsonify({"error": "BOT_TOKEN is not set on the server"}),
                 503,
             )
-        if telegram_user() is None:
+        if telegram_user() is None and link_user() is None:
             return (
                 jsonify({"error": "initData is missing or not valid"}),
                 401,
@@ -661,6 +696,46 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         session_seconds = int((ongoing or {}).get("seconds") or 0)
         also = also_on_server(user_id, place_id, instance_id, roblox_id)
 
+        # Games of this friend, so the card can send them to the tools.
+        friend_games = []
+        try:
+            key = int(roblox_id)
+            cached_games = my_games_cache.get(key)
+            if cached_games and time.time() - cached_games[0] < my_games_ttl:
+                game_groups = cached_games[1]
+            else:
+                game_groups = api.get_user_games(key)
+                my_games_cache[key] = (time.time(), game_groups)
+            seen_places = set()
+            if place_id:
+                seen_places.add(int(place_id))
+                friend_games.append(
+                    {
+                        "place_id": int(place_id),
+                        "name": snapshot.get("game") or f"place {int(place_id)}",
+                        "current": True,
+                    }
+                )
+            for group in ("created", "favorites"):
+                for item in game_groups.get(group) or []:
+                    try:
+                        pid = int(item.get("place_id") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if not pid or pid in seen_places:
+                        continue
+                    seen_places.add(pid)
+                    friend_games.append(
+                        {
+                            "place_id": pid,
+                            "name": item.get("name") or f"place {pid}",
+                            "current": False,
+                        }
+                    )
+        except Exception as exc:  # the card must stay usable
+            log.warning("Friend games failed for %s: %s", roblox_id, exc)
+        friend_games = friend_games[:12]
+
         return jsonify(
             {
                 "roblox_id": int(roblox_id),
@@ -704,6 +779,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     and session_seconds >= activity.LONG_SESSION_SECONDS
                 ),
                 "also_on_server": also,
+                "games": friend_games,
+                "games_hint": None if friend_games else roblox_api.BADGE_HINT,
                 "squad_size": (len(also) + 1) if also else 1,
                 "squad_label": f"SQUAD x{len(also) + 1}" if also else None,
                 "server": server,

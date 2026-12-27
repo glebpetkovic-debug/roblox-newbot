@@ -3,6 +3,8 @@
 Запуск: python3 -m unittest test_tracker -v
 """
 
+import hashlib
+import hmac
 import os
 import tempfile
 import unittest
@@ -17,7 +19,7 @@ from bot import (
     format_number,
     row_to_snapshot,
 )
-from database import TrackerDB
+from database import TrackerDB, resolve_db_path
 from roblox_api import RobloxAPI, RobloxAPIError
 from webserver import create_app
 
@@ -900,6 +902,23 @@ class StrictAuthTests(unittest.TestCase):
     def test_health_and_index_stay_open(self):
         self.assertEqual(self.client.get("/health").status_code, 200)
         self.assertEqual(self.client.get("/").status_code, 200)
+
+    def _sig(self, chat_id):
+        message = f"webapp:{int(chat_id)}".encode()
+        return hmac.new(b"123:abc", message, hashlib.sha256).hexdigest()
+
+    def test_signed_bot_link_is_enough(self):
+        resp = self.client.get(f"/api/friends?user_id=42&sig={self._sig(42)}")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_wrong_signature_is_rejected(self):
+        resp = self.client.get("/api/friends?user_id=42&sig=" + "0" * 64)
+        self.assertEqual(resp.status_code, 401)
+
+    def test_sqlite_path_keeps_an_explicit_value(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "custom.db")
+            self.assertEqual(resolve_db_path(path), path)
 
 
 class EndToEndFlowTests(unittest.TestCase):
