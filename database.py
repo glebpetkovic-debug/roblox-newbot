@@ -646,6 +646,15 @@ class TrackerDB:
                 continue
             if column not in names:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        # ON CONFLICT needs a real unique key. An old table may not have one.
+        try:
+            con.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS friends_user_roblox_key "
+                "ON friends (user_id, roblox_id)"
+            )
+        except Exception as exc:
+            # The shell command above may hit a duplicate; never fail startup.
+            log_traceback("Не могу создать уникальный ключ friends", exc)
 
     # ---------- friends ----------
 
@@ -662,20 +671,44 @@ class TrackerDB:
         except (TypeError, ValueError) as exc:
             raise DatabaseError("user id and Roblox id must be numbers") from exc
         name = str(username or "").strip() or str(rid)
+        values = (uid, rid, name, now_iso())
+        insert = (
+            "INSERT INTO friends (user_id, roblox_id, username, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (user_id, roblox_id) DO NOTHING"
+        )
         try:
             with self._connect() as con:
-                result = con.execute(
-                    "INSERT INTO friends (user_id, roblox_id, username, updated_at) "
-                    "VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT (user_id, roblox_id) DO NOTHING",
-                    (uid, rid, name, now_iso()),
-                )
+                result = con.execute(insert, values)
+            return bool(getattr(result, "rowcount", 0))
         except DatabaseError:
             raise
         except Exception as exc:
-            log_traceback(f"Не могу добавить друга {rid} для чата {uid}", exc)
-            raise DatabaseError(safe_reason(exc)) from exc
-        return bool(getattr(result, "rowcount", 0))
+            # An old table may have no unique key, so ON CONFLICT refuses.
+            # A plain insert then works, and a double row means "already there".
+            if self._friend_exists(uid, rid):
+                return False
+            try:
+                with self._connect() as con:
+                    con.execute(
+                        "INSERT INTO friends "
+                        "(user_id, roblox_id, username, updated_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        values,
+                    )
+                return True
+            except Exception as again:
+                if self._friend_exists(uid, rid):
+                    return False
+                log_traceback(f"Не могу добавить друга {rid} для чата {uid}", again)
+                raise DatabaseError(safe_reason(again)) from again
+
+    def _friend_exists(self, user_id, roblox_id):
+        """True when this chat already tracks the player. Never raises."""
+        try:
+            return self.get_friend(user_id, roblox_id) is not None
+        except Exception:
+            return False
 
     def remove_friend(self, user_id, roblox_id):
         with self._connect() as con:

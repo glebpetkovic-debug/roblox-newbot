@@ -38,6 +38,7 @@ import json
 import logging
 import mimetypes
 import os
+import sys
 import threading
 import time
 from urllib.parse import parse_qsl
@@ -666,91 +667,101 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
 
     @app.post("/api/friends")
     def api_add_friend():
-        """Add a Roblox player by exact name or id to this chat."""
-        bad = auth_error()
-        if bad:
-            return bad
+        """Add a Roblox player by exact name or id to this chat.
+
+        Every failure names its stage (auth, parse, roblox, db) and prints
+        one short line to stderr, so a 500 on the host has a visible cause.
+        """
+        stage = "auth"
         try:
+            bad = auth_error()
+            if bad:
+                return bad
             user_id = resolve_user_id()
-        except Exception as exc:
-            database.log_traceback("Add friend: cannot read the chat id", exc)
-            return (
-                jsonify(
-                    {
-                        "error": "the server cannot read the chat id",
-                        "detail": database.safe_reason(exc),
-                    }
-                ),
-                503,
-            )
-        if not user_id:
-            return jsonify({"error": "user_id is missing"}), 400
-        body = request.get_json(silent=True)
-        if not isinstance(body, dict):
-            try:
-                body = json.loads(request.get_data(as_text=True) or "{}")
-            except ValueError:
+            if not user_id:
+                return jsonify({"error": "user_id is missing", "stage": stage}), 400
+            stage = "parse"
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                try:
+                    body = json.loads(request.get_data(as_text=True) or "{}")
+                except ValueError:
+                    body = {}
+            if not isinstance(body, dict):
                 body = {}
-        if not isinstance(body, dict):
-            body = {}
-        raw = (
-            body.get("roblox_id")
-            or body.get("roblox")
-            or body.get("name")
-            or body.get("query")
-            or ""
-        )
-        if isinstance(raw, (dict, list, bool)) or not str(raw).strip():
-            return jsonify({"error": "roblox_id or roblox is required"}), 400
-        raw = str(raw).strip()
-        if len(raw) > 64:
-            return jsonify({"error": "roblox name is too long"}), 400
-        try:
-            user, _ = api.find_users(raw)
-        except roblox_api.RobloxAPIError as exc:
-            message = str(exc)
-            code = 404 if message == "not found" else 502
-            log.warning("Add friend: lookup of %r failed: %s", raw, message)
-            return jsonify({"error": message}), code
-        except Exception as exc:
-            log.warning("Add friend: lookup of %r crashed: %s", raw, exc)
-            return jsonify({"error": "Roblox is not reachable now"}), 502
-        if user is None:
-            return jsonify({"error": "exact username not found"}), 404
-        try:
+            raw = (
+                body.get("roblox_id")
+                or body.get("roblox")
+                or body.get("name")
+                or body.get("query")
+                or ""
+            )
+            if isinstance(raw, (dict, list, bool)) or not str(raw).strip():
+                return (
+                    jsonify(
+                        {"error": "roblox_id or roblox is required", "stage": stage}
+                    ),
+                    400,
+                )
+            raw = str(raw).strip()
+            if len(raw) > 64:
+                return (
+                    jsonify({"error": "roblox name is too long", "stage": stage}),
+                    400,
+                )
+            stage = "roblox"
+            try:
+                user, _ = api.find_users(raw)
+            except roblox_api.RobloxAPIError as exc:
+                message = str(exc)
+                code = 404 if message == "not found" else 502
+                log.warning("Add friend: lookup of %r failed: %s", raw, message)
+                return jsonify({"error": message, "stage": stage}), code
+            except Exception as exc:
+                log.warning("Add friend: lookup of %r crashed: %s", raw, exc)
+                return (
+                    jsonify(
+                        {
+                            "error": "Roblox is not reachable now",
+                            "stage": stage,
+                        }
+                    ),
+                    502,
+                )
+            if user is None:
+                return (
+                    jsonify({"error": "exact username not found", "stage": stage}),
+                    404,
+                )
+            stage = "db"
             added = db.add_friend(user_id, user["id"], user["name"])
-        except database.DatabaseError as exc:
-            return (
-                jsonify(
-                    {
-                        "error": "the database did not save the player",
-                        # The reason is built by database.py, so it is safe.
-                        "detail": str(exc) or database.safe_reason(exc),
-                    }
-                ),
-                500,
+            log.info(
+                "Add friend: chat %s -> %s (ID %s), added=%s",
+                user_id,
+                user["name"],
+                user["id"],
+                bool(added),
             )
+            return jsonify({"ok": True, "added": bool(added), "user": user})
         except Exception as exc:
-            database.log_traceback(
-                f"Add friend: save of {user['id']} for {user_id} failed", exc
+            # One short line with the type and the message, no secrets.
+            reason = database.safe_reason(exc)
+            print(
+                f"FRIEND_SAVE_ERR {reason}",
+                file=sys.stderr,
+                flush=True,
             )
+            database.log_traceback(f"Add friend failed at stage {stage}", exc)
             return (
                 jsonify(
                     {
-                        "error": "the server could not save the player",
-                        "detail": database.safe_reason(exc),
+                        "error": "the server could not add the player",
+                        "stage": stage,
+                        "detail": reason,
                     }
                 ),
                 500,
             )
-        log.info(
-            "Add friend: chat %s -> %s (ID %s), added=%s",
-            user_id,
-            user["name"],
-            user["id"],
-            bool(added),
-        )
-        return jsonify({"ok": True, "added": bool(added), "user": user})
 
     @app.get("/api/radar")
     def api_radar():
