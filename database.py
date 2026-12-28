@@ -38,6 +38,10 @@ DEFAULT_INTERVAL = 300  # seconds
 PENDING_INPUT_TTL = 30 * 60
 
 
+class PendingStateError(RuntimeError):
+    """The bot cannot read which input a chat must send next."""
+
+
 def pending_input_key(user_id):
     """bot_state key of the input a Telegram chat is expected to send."""
     return f"pending_input:{int(user_id)}"
@@ -991,12 +995,18 @@ class TrackerDB:
         return self.set_state(pending_input_key(user_id), value)
 
     def get_pending_input(self, user_id):
-        """Pending action of the chat, or None when it is missing or expired."""
+        """Pending action of the chat, or None when it is missing or expired.
+
+        A storage failure is never hidden: it raises PendingStateError, so
+        the caller can tell the user that the database did not answer.
+        """
         try:
             value = self.get_state(pending_input_key(user_id))
-        except Exception:
+        except Exception as exc:
             log.exception("Не могу прочитать ожидаемый ввод для %s", user_id)
-            return None
+            raise PendingStateError(
+                "cannot read the pending input of chat %s" % user_id
+            ) from exc
         if not value:
             return None
         action, sep, stamp = str(value).partition("|")

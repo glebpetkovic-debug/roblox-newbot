@@ -5,6 +5,8 @@ It serves the static files from webapp/ and JSON endpoints:
   GET  /                     the Mini App page
   GET  /health               200 for UptimeRobot
   GET  /api/friends          list of tracked players
+  POST /api/friends          add a player to the list
+  GET  /api/search           find a Roblox player by name or id
   GET  /api/friend/<id>      full card of one player
   GET  /api/stats            timeline, top games, heatmap and streaks
   GET  /api/radar            friends on the same server and in the same game
@@ -610,6 +612,74 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify({"error": "user_id is missing"}), 400
         _, friends = live_friends(user_id)
         return jsonify({"user_id": user_id, "friends": friends})
+
+    @app.get("/api/search")
+    def api_search():
+        """Find one Roblox player. No exact user is a normal answer."""
+        bad = auth_error()
+        if bad:
+            return bad
+        query = (request.args.get("q") or "").strip()
+        if not query:
+            return jsonify({"error": "q is empty"}), 400
+        try:
+            user, candidates = api.find_users(query, limit=10)
+        except roblox_api.RobloxAPIError as exc:
+            message = str(exc)
+            code = 404 if message == "not found" else 502
+            log.warning("Roblox search for %r failed: %s", query, message)
+            return jsonify({"error": message, "candidates": []}), code
+        except Exception as exc:
+            log.warning("Roblox search for %r crashed: %s", query, exc)
+            return jsonify({"error": "Roblox is not reachable now"}), 502
+        return jsonify(
+            {
+                "query": query,
+                "user": user,
+                "candidates": candidates[:5],
+            }
+        )
+
+    @app.post("/api/friends")
+    def api_add_friend():
+        """Add a Roblox player by exact name or id to this chat."""
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        body = request.get_json(silent=True) or {}
+        raw = str(
+            body.get("roblox") or body.get("roblox_id") or body.get("name") or ""
+        ).strip()
+        if not raw:
+            return jsonify({"error": "roblox is empty"}), 400
+        try:
+            user, _ = api.find_users(raw)
+        except roblox_api.RobloxAPIError as exc:
+            message = str(exc)
+            code = 404 if message == "not found" else 502
+            log.warning("Add friend: lookup of %r failed: %s", raw, message)
+            return jsonify({"error": message}), code
+        except Exception as exc:
+            log.warning("Add friend: lookup of %r crashed: %s", raw, exc)
+            return jsonify({"error": "Roblox is not reachable now"}), 502
+        if user is None:
+            return jsonify({"error": "exact username not found"}), 404
+        try:
+            added = db.add_friend(user_id, user["id"], user["name"])
+        except Exception as exc:
+            log.exception("Add friend: cannot save %s for %s", user["id"], user_id)
+            return jsonify({"error": "the database did not save the player"}), 500
+        log.info(
+            "Add friend: chat %s -> %s (ID %s), added=%s",
+            user_id,
+            user["name"],
+            user["id"],
+            bool(added),
+        )
+        return jsonify({"ok": True, "added": bool(added), "user": user})
 
     @app.get("/api/radar")
     def api_radar():

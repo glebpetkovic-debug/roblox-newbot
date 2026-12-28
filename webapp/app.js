@@ -20,6 +20,17 @@ const I18N = {
     tab_tools: "Tools",
     tab_admin: "Admin",
     search: "🔍 Search friends",
+    find_title: "Find a friend on Roblox",
+    find_desc: "Type the exact Roblox username or id. The player is added to your list.",
+    find_placeholder: "Roblox username or ID",
+    find_go: "Find",
+    find_none: "Roblox has no player with this exact name.",
+    find_hint: "Type a Roblox username or id first.",
+    find_candidates: "Similar players:",
+    find_add: "Add friend",
+    find_added: "Friend added.",
+    find_exists: "This player is already in your list.",
+    find_fail: "Could not search Roblox: ",
     filter_all: "All",
     filter_online: "Online",
     filter_in_game: "In game",
@@ -241,6 +252,17 @@ const I18N = {
     tab_tools: "Инструменты",
     tab_admin: "Админ",
     search: "🔍 Поиск друзей",
+    find_title: "Найти друга в Roblox",
+    find_desc: "Введите точный username или ID Roblox. Игрок пойдёт в список друзей.",
+    find_placeholder: "Username или ID Roblox",
+    find_go: "Найти",
+    find_none: "В Roblox нет игрока с таким точным ником.",
+    find_hint: "Сначала введите username или ID Roblox.",
+    find_candidates: "Похожие игроки:",
+    find_add: "Добавить друга",
+    find_added: "Друг добавлен.",
+    find_exists: "Этот игрок уже в вашем списке.",
+    find_fail: "Не удалось найти в Roblox: ",
     filter_all: "Все",
     filter_online: "Онлайн",
     filter_in_game: "В игре",
@@ -804,6 +826,14 @@ el("search").addEventListener("input", (event) => {
   renderList();
 });
 
+el("find-go").addEventListener("click", findFriend);
+el("find-name").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    findFriend();
+  }
+});
+
 el("filters").addEventListener("click", (event) => {
   const button = event.target.closest(".filter");
   if (!button) return;
@@ -967,6 +997,77 @@ async function loadFriends() {
   } catch (err) {
     friendList.innerHTML = "";
     showError(t("load_list_fail") + err.message);
+  }
+}
+
+/* ---------- find a new player and add the player ---------- */
+
+function findRow(player) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const label = document.createElement("span");
+  const shown = player.displayName && player.displayName !== player.name
+    ? player.displayName + " (@" + player.name + ")"
+    : "@" + player.name;
+  label.textContent = shown + " · ID " + fmt(player.id);
+  const add = document.createElement("button");
+  add.className = "chip";
+  add.type = "button";
+  add.textContent = t("find_add");
+  add.addEventListener("click", () => addFoundFriend(player));
+  row.appendChild(label);
+  row.appendChild(add);
+  return row;
+}
+
+function renderFind(data) {
+  const box = el("find-body");
+  box.innerHTML = "";
+  if (data && data.user) {
+    box.appendChild(findRow(data.user));
+    return;
+  }
+  const candidates = (data && data.candidates) || [];
+  const note = document.createElement("p");
+  note.textContent = candidates.length
+    ? t("find_none") + " " + t("find_candidates")
+    : t("find_none");
+  box.appendChild(note);
+  candidates.forEach((player) => box.appendChild(findRow(player)));
+}
+
+async function addFoundFriend(player) {
+  try {
+    const data = await fetchJson(apiUrl("/api/friends"), {
+      method: "POST",
+      body: { roblox_id: player.id },
+    });
+    showNote(data.added ? t("find_added") : t("find_exists"));
+    el("find-body").innerHTML = "";
+    el("find-name").value = "";
+    await loadFriends();
+  } catch (err) {
+    showError(t("find_fail") + err.message);
+  }
+}
+
+async function findFriend() {
+  const raw = (el("find-name").value || "").trim();
+  if (!raw) {
+    showError(t("find_hint"));
+    return;
+  }
+  clearError();
+  el("find-body").textContent = t("loading");
+  el("find-go").disabled = true;
+  try {
+    const data = await fetchJson(apiUrl("/api/search", { q: raw }));
+    renderFind(data);
+  } catch (err) {
+    el("find-body").innerHTML = "";
+    showError(t("find_fail") + err.message);
+  } finally {
+    el("find-go").disabled = false;
   }
 }
 

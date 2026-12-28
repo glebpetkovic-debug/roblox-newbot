@@ -43,6 +43,15 @@
         <button class="chip filter" type="button" data-filter="in_game" data-i18n="filter_in_game">In game</button>
         <button class="chip filter" type="button" data-filter="squad" data-i18n="filter_squad">Squads</button>
       </div>
+      <section class="panel" id="find-panel">
+        <h3 data-i18n="find_title">Find a friend on Roblox</h3>
+        <p class="muted small" data-i18n="find_desc">Type the exact Roblox username or id. The bot then tracks this player.</p>
+        <div class="form-row">
+          <input id="find-name" class="search" type="text" placeholder="Roblox username or ID" autocomplete="off" data-i18n-placeholder="find_placeholder" />
+          <button class="chip" id="find-go" type="button" data-i18n="find_go">Find</button>
+        </div>
+        <div id="find-body" class="muted small"></div>
+      </section>
       <div class="toolbar">
         <span class="muted small" id="count"></span>
       </div>

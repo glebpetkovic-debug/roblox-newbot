@@ -41,7 +41,12 @@ from telebot.types import (
 
 import activity
 import roblox_api
-from database import DEFAULT_INTERVAL, TrackerDB, resolve_db_path
+from database import (
+    DEFAULT_INTERVAL,
+    PendingStateError,
+    TrackerDB,
+    resolve_db_path,
+)
 from webserver import start_web_server
 
 load_dotenv()
@@ -1344,6 +1349,24 @@ def handle_add_input(message):
     clean = query.replace(",", "").replace(" ", "")
     try:
         user = api.resolve_user(clean)
+    except roblox_api.RobloxNotFound as exc:
+        lines = [
+            f"Игрок «{html.escape(query)}» не найден по точному нику.",
+            "Отправьте точный username из профиля Roblox (без пробелов), "
+            "не display name.",
+        ]
+        candidates = (exc.candidates or [])[:3]
+        if candidates:
+            lines.append("Похожие игроки:")
+            for candidate in candidates:
+                lines.append(
+                    f"• {html.escape(candidate['name'])} "
+                    f"(ID {format_number(candidate['id'])})"
+                )
+            lines.append("Нажмите «Добавить друга» и отправьте точный ник.")
+        log.info("Поиск «%s»: точного игрока нет, кандидатов %s", query, len(candidates))
+        send_menu(message.chat.id, "\n".join(lines))
+        return
     except roblox_api.RobloxAPIError as exc:
         reason = str(exc)
         lowered_reason = reason.lower()
@@ -1577,7 +1600,16 @@ def handle_text(message):
     text = (message.text or "").strip()
     # The ask state lives in the database, so it survives a restart and
     # still catches the answer when the in-memory step handler is gone.
-    pending = db.get_pending_input(message.chat.id)
+    try:
+        pending = db.get_pending_input(message.chat.id)
+    except PendingStateError:
+        log.error("Состояние ожидаемого ввода недоступно для %s", message.chat.id)
+        send_menu(
+            message.chat.id,
+            "База данных не ответила: не могу прочитать состояние бота. "
+            "Повторите через минуту.",
+        )
+        return
     if (
         pending == PENDING_ADD_FRIEND
         and text

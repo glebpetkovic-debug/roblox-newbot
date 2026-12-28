@@ -213,6 +213,27 @@ class RobloxAPIError(Exception):
     """A request failed for a reason the caller may show to a user."""
 
 
+class RobloxNotFound(RobloxAPIError):
+    """Roblox has no user with this exact name. Similar names may help."""
+
+    def __init__(self, query, candidates=None):
+        super().__init__("not found")
+        self.query = query
+        self.candidates = list(candidates or [])
+
+
+def _user_brief(item):
+    """One user from a Roblox answer, or None for a broken item."""
+    try:
+        return {
+            "id": int(item["id"]),
+            "name": item.get("name") or "",
+            "displayName": item.get("displayName") or "",
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class RobloxAPI:
     def __init__(self, session=None, timeout=10, retries=3, sleep=time.sleep, cookie=None):
         self.timeout = timeout
@@ -329,38 +350,57 @@ class RobloxAPI:
             raise RobloxAPIError("not found")
         return {"id": int(data["id"]), "name": data.get("name", ""), "displayName": data.get("displayName", "")}
 
-    def get_user_by_name(self, username):
-        payload = {"usernames": [username], "excludeBannedUsers": True}
+    def search_users(self, username, limit=10):
+        """Roblox search candidates. A real Roblox failure is raised, not hidden."""
+        text = str(username or "").strip().lstrip("@")
+        if not text:
+            return []
+        data = self._request(
+            "GET",
+            f"{USERS_URL}/v1/users/search",
+            params={"keyword": text, "limit": int(limit)},
+        )
+        items = data.get("data") if isinstance(data, dict) else None
+        users = []
+        for item in items or []:
+            user = _user_brief(item)
+            if user is not None:
+                users.append(user)
+        return users
+
+    def find_users(self, identifier, limit=10):
+        """Find one player: (exact user or None, similar users).
+
+        A 429, 403, timeout or any other Roblox failure is raised as
+        RobloxAPIError. "Nobody found" is a normal answer with None.
+        """
+        text = str(identifier or "").strip().lstrip("@")
+        if not text:
+            raise RobloxAPIError("empty name")
+        if text.isdigit():
+            return self.get_user_by_id(int(text)), []
+
+        payload = {"usernames": [text], "excludeBannedUsers": True}
         data = self._request("POST", f"{USERS_URL}/v1/usernames/users", json=payload)
-        users = data.get("data") or []
-        if users:
-            user = users[0]
-            return {"id": int(user["id"]), "name": user.get("name", username), "displayName": user.get("displayName", "")}
+        items = data.get("data") if isinstance(data, dict) else None
+        for item in items or []:
+            user = _user_brief(item)
+            if user is not None:
+                return user, []
 
-        # The exact name lookup found nothing. Search is a softer fallback.
-        found = self._search_user(username)
-        if found:
-            return found
-        raise RobloxAPIError("not found")
+        # No exact username. Search gives similar players, never a blind pick.
+        candidates = self.search_users(text, limit=limit)
+        want = text.lower()
+        for user in candidates:
+            if user["name"].lower() == want:
+                return user, candidates
+        return None, candidates
 
-    def _search_user(self, username):
-        try:
-            data = self._request(
-                "GET",
-                f"{USERS_URL}/v1/users/search",
-                params={"keyword": username, "limit": 10},
-            )
-        except RobloxAPIError:
-            return None
-        users = data.get("data") or []
-        if not users:
-            return None
-        want = username.lower()
-        for user in users:
-            if str(user.get("name", "")).lower() == want:
-                return {"id": int(user["id"]), "name": user["name"], "displayName": user.get("displayName", "")}
-        user = users[0]
-        return {"id": int(user["id"]), "name": user.get("name", username), "displayName": user.get("displayName", "")}
+    def get_user_by_name(self, username):
+        user, candidates = self.find_users(username)
+        if user is not None:
+            return user
+        raise RobloxNotFound(username, candidates)
 
     def resolve_user(self, identifier):
         """Accept a username or a numeric user id. Return {id, name, displayName}."""
