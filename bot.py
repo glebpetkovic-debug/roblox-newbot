@@ -20,12 +20,14 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 from datetime import datetime, timezone
 
+import requests
 from dotenv import load_dotenv
 from telebot import TeleBot
 from telebot.apihelper import ApiTelegramException
@@ -58,7 +60,18 @@ def startup_line(text):
     print(text, flush=True)
 
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+def read_bot_token():
+    """Token from the one variable BOT_TOKEN. No other source, no old default."""
+    raw = os.getenv("BOT_TOKEN")
+    if raw is None:
+        return "", "missing"
+    value = raw.strip()
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        return value[1:-1].strip(), "quotes stripped"
+    return value, "ok"
+
+
+BOT_TOKEN, BOT_TOKEN_SOURCE = read_bot_token()
 DB_PATH = resolve_db_path()
 ENV_INTERVAL = int(os.getenv("DEFAULT_INTERVAL_SECONDS", str(DEFAULT_INTERVAL)))
 ROBLOX_COOKIE = os.getenv("ROBLOX_COOKIE", "").strip()
@@ -1688,9 +1701,19 @@ def handle_callback(call):
 
 def start_worker(target, name):
     stop_event = threading.Event()
+
+    def runner():
+        startup_line("STARTUP: worker %s starts (pid=%s)" % (name, os.getpid()))
+        try:
+            target(stop_event)
+            startup_line("STARTUP: worker %s finished" % name)
+        except BaseException:
+            startup_line("STARTUP FAILED: worker %s crashed" % name)
+            traceback.print_exc(file=sys.stdout)
+            sys.stdout.flush()
+
     thread = threading.Thread(
-        target=target,
-        args=(stop_event,),
+        target=runner,
         name=name,
         daemon=True,
     )
@@ -1710,6 +1733,69 @@ def process_label():
     """PID and command of this process, for a clear 409 log line."""
     command = " ".join(os.path.basename(part) for part in (sys.argv or []))
     return f"pid={os.getpid()} cmd={command or 'python bot.py'}"
+
+
+def log_update(update):
+    """One light line per incoming update, so the log shows traffic."""
+    call = getattr(update, "callback_query", None)
+    if call is not None:
+        chat = getattr(getattr(call, "message", None), "chat", None)
+        log.info(
+            "UPDATE: type=callback_query data=%r chat_id=%s user_id=%s",
+            (call.data or "")[:40],
+            getattr(chat, "id", None),
+            getattr(getattr(call, "from_user", None), "id", None),
+        )
+        return
+    message = getattr(update, "message", None)
+    if message is not None:
+        text = message.text or ""
+        log.info(
+            "UPDATE: type=message chat_id=%s user_id=%s content=%s chars=%s text=%r",
+            getattr(getattr(message, "chat", None), "id", None),
+            getattr(getattr(message, "from_user", None), "id", None),
+            getattr(message, "content_type", None),
+            len(text),
+            text[:60],
+        )
+        return
+    log.info("UPDATE: type=other update_id=%s", getattr(update, "update_id", None))
+
+
+def install_send_logging(bot_instance):
+    """Log every failed reply and retry once without HTML if Telegram cannot parse it."""
+    original = bot_instance.send_message
+
+    def send_message(chat_id, text, **kwargs):
+        try:
+            return original(chat_id, text, **kwargs)
+        except ApiTelegramException as exc:
+            log.error(
+                "REPLY FAILED: send_message chat_id=%s code=%s %s",
+                chat_id,
+                getattr(exc, "error_code", "?"),
+                getattr(exc, "description", exc),
+            )
+            description = (getattr(exc, "description", "") or "").lower()
+            if getattr(exc, "error_code", None) == 400 and "parse" in description:
+                plain = html.unescape(re.sub(r"<[^>]+>", "", str(text)))
+                retry_kwargs = dict(kwargs)
+                retry_kwargs.pop("parse_mode", None)
+                try:
+                    log.info(
+                        "REPLY RETRY: chat_id=%s without HTML parse mode", chat_id
+                    )
+                    return original(chat_id, plain, **retry_kwargs)
+                except ApiTelegramException as retry_exc:
+                    log.error(
+                        "REPLY FAILED: send_message again chat_id=%s code=%s %s",
+                        chat_id,
+                        getattr(retry_exc, "error_code", "?"),
+                        getattr(retry_exc, "description", retry_exc),
+                    )
+            raise
+
+    bot_instance.send_message = send_message
 
 
 def polling_loop():
@@ -1757,6 +1843,8 @@ def polling_loop():
 
     delay = 10
     offset = None
+    received = 0
+    last_seen = time.time()
     while True:
         try:
             updates = bot.get_updates(
@@ -1764,11 +1852,34 @@ def polling_loop():
                 timeout=30,
                 allowed_updates=["message", "callback_query"],
             )
-            for update in updates:
+            for update in updates or []:
                 offset = update.update_id + 1
-            if updates:
-                bot.process_new_updates(updates)
+                received += 1
+                last_seen = time.time()
+                log_update(update)
+                # One bad update must not stop the loop or the replies.
+                try:
+                    bot.process_new_updates([update])
+                except Exception:
+                    log.exception(
+                        "UPDATE FAILED: update_id=%s (%s)",
+                        getattr(update, "update_id", None),
+                        process_label(),
+                    )
+            if time.time() - last_seen > 300:
+                log.info(
+                    "Polling alive: no new updates for 5 min, updates received so far = %s (%s)",
+                    received,
+                    process_label(),
+                )
+                last_seen = time.time()
             delay = 10
+        except (requests.exceptions.RequestException, ConnectionError) as exc:
+            log.warning(
+                "Сеть: %r. Повтор через 3 с (%s).", exc, process_label()
+            )
+            time.sleep(3)
+            continue
         except ApiTelegramException as exc:
             code = getattr(exc, "error_code", None)
             if code in (401, 404):
@@ -1815,6 +1926,14 @@ def main():
             "BOT_TOKEN is empty: set the BOT_TOKEN environment variable."
         )
 
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{20,}", BOT_TOKEN):
+        startup_line(
+            "STARTUP FAILED: BOT_TOKEN has a wrong format. Expected <digits>:<secret> "
+            "from @BotFather. Length = %s, source = %s. No other variable is read."
+            % (len(BOT_TOKEN), BOT_TOKEN_SOURCE)
+        )
+        raise SystemExit(1)
+
     database_url = os.getenv("DATABASE_URL", "").strip()
     if database_url.startswith(("postgres://", "postgresql://")):
         # DATABASE_URL is set: PostgreSQL only. No silent SQLite fallback.
@@ -1844,6 +1963,7 @@ def main():
 
     api = roblox_api.RobloxAPI(cookie=ROBLOX_COOKIE)
     bot = TeleBot(BOT_TOKEN)
+    install_send_logging(bot)
 
     if not ROBLOX_COOKIE:
         log.warning(
@@ -1859,8 +1979,8 @@ def main():
     bot.register_callback_query_handler(handle_callback, func=lambda call: True)
 
     startup_line(
-        "STARTUP: token env var = BOT_TOKEN, set = %s, length = %s"
-        % (bool(BOT_TOKEN), len(BOT_TOKEN))
+        "STARTUP: token env var = BOT_TOKEN only, set = %s, length = %s, source = %s, bot id = %s"
+        % (bool(BOT_TOKEN), len(BOT_TOKEN), BOT_TOKEN_SOURCE, BOT_TOKEN.split(":")[0])
     )
     startup_line(
         "STARTUP: storage = %s, port = %s, host = %s"
