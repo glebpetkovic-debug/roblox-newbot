@@ -1474,10 +1474,21 @@ def start_web_server(db, api, port=None, host=None, bot_token=None):
     def run():
         try:
             app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
-        except Exception:
+        except Exception as exc:
             log.exception("Сервер Mini App остановился")
+            print(
+                "STARTUP FAILED: Mini App server on %s:%s stopped: %r. "
+                "/health is down, so the hosting health check will fail."
+                % (host, port, exc),
+                flush=True,
+            )
 
     thread = threading.Thread(target=run, name="mini-app", daemon=True)
     thread.start()
+    print(
+        "STARTUP: Mini App server on http://%s:%s, /health, polling runs on its own"
+        % (host, port),
+        flush=True,
+    )
     log.info("Сервер Mini App: http://%s:%s (папка webapp/)", host, port)
     return thread

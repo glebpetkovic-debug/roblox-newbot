@@ -23,6 +23,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -46,8 +47,16 @@ load_dotenv()
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     level=logging.INFO,
+    stream=sys.stdout,
+    force=True,
 )
 log = logging.getLogger("tracker")
+
+
+def startup_line(text):
+    """Write one startup line to stdout at once, so hosting logs show it."""
+    print(text, flush=True)
+
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DB_PATH = resolve_db_path()
@@ -1715,6 +1724,30 @@ def polling_loop():
             return
         _POLLING_STARTED = True
 
+    startup_line(
+        "STARTUP: polling starts (token env var = BOT_TOKEN, %s)" % process_label()
+    )
+
+    # A bad token must stop the process with a clear message, not loop silently.
+    try:
+        me = bot.get_me()
+        startup_line(
+            "STARTUP: token accepted, bot @%s id=%s" % (me.username, me.id)
+        )
+    except ApiTelegramException as exc:
+        if getattr(exc, "error_code", None) in (401, 404):
+            startup_line(
+                "STARTUP FAILED: Telegram rejected BOT_TOKEN (%s %s). "
+                "Set a valid BOT_TOKEN from @BotFather."
+                % (exc.error_code, exc.description)
+            )
+            traceback.print_exc(file=sys.stdout)
+            sys.stdout.flush()
+            raise SystemExit(1)
+        log.warning("get_me не удался: %s", exc)
+    except Exception as exc:
+        log.warning("get_me не удался: %s", exc)
+
     # A webhook blocks getUpdates with 409. Drop it, but keep the updates.
     try:
         bot.delete_webhook(drop_pending_updates=False)
@@ -1723,14 +1756,30 @@ def polling_loop():
         log.warning("delete_webhook не удался: %s", exc)
 
     delay = 10
+    offset = None
     while True:
         try:
-            bot.infinity_polling(
-                allowed_updates=["message", "callback_query"], timeout=30
+            updates = bot.get_updates(
+                offset=offset,
+                timeout=30,
+                allowed_updates=["message", "callback_query"],
             )
-            return
+            for update in updates:
+                offset = update.update_id + 1
+            if updates:
+                bot.process_new_updates(updates)
+            delay = 10
         except ApiTelegramException as exc:
             code = getattr(exc, "error_code", None)
+            if code in (401, 404):
+                startup_line(
+                    "STARTUP FAILED: Telegram rejected BOT_TOKEN (%s %s). "
+                    "Set a valid BOT_TOKEN from @BotFather."
+                    % (code, getattr(exc, "description", exc))
+                )
+                traceback.print_exc(file=sys.stdout)
+                sys.stdout.flush()
+                raise SystemExit(1)
             if code == 409:
                 log.warning(
                     "Telegram 409 Conflict (%s): этот бот уже опрашивается другим "
@@ -1756,9 +1805,14 @@ def polling_loop():
 def main():
     global bot, db, api
 
+    startup_line("STARTUP: python bot.py, %s" % process_label())
     if not BOT_TOKEN:
+        startup_line(
+            "STARTUP FAILED: env var BOT_TOKEN is empty. "
+            "Set BOT_TOKEN in Render -> Environment (or in .env locally)."
+        )
         raise SystemExit(
-            "BOT_TOKEN не задан. Скопируйте .env.example в .env и добавьте токен."
+            "BOT_TOKEN is empty: set the BOT_TOKEN environment variable."
         )
 
     database_url = os.getenv("DATABASE_URL", "").strip()
@@ -1804,10 +1858,19 @@ def main():
     bot.register_message_handler(restore_backup, content_types=["document"])
     bot.register_callback_query_handler(handle_callback, func=lambda call: True)
 
+    startup_line(
+        "STARTUP: token env var = BOT_TOKEN, set = %s, length = %s"
+        % (bool(BOT_TOKEN), len(BOT_TOKEN))
+    )
+    startup_line(
+        "STARTUP: storage = %s, port = %s, host = %s"
+        % (getattr(db, "name", "sqlite"), WEBAPP_PORT, WEBAPP_HOST)
+    )
     log.info("Бот запущен. База: %s", DB_PATH)
     start_web_server(
         db, api, port=WEBAPP_PORT, host=WEBAPP_HOST, bot_token=BOT_TOKEN
     )
+    startup_line("STARTUP: /health served by the Mini App server (PORT)")
 
     if public_webapp_url():
         log.info("Mini App URL: %s", mini_app_url())
@@ -1826,5 +1889,21 @@ def main():
     polling_loop()
 
 
+def run_or_report():
+    """Run main(). A crash prints the full traceback to stdout and exits 1."""
+    try:
+        main()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        if exc.code and code != 1:
+            startup_line("STARTUP FAILED: %s" % (exc.code,))
+        raise
+    except Exception:
+        startup_line("STARTUP CRASHED")
+        traceback.print_exc(file=sys.stdout)
+        sys.stdout.flush()
+        raise SystemExit(1)
+
+
 if __name__ == "__main__":
-    main()
+    run_or_report()
