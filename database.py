@@ -239,9 +239,11 @@ CREATE TABLE IF NOT EXISTS place_events (
 """
 
 # PostgreSQL needs a real sequence for the auto number column.
+# A Roblox or Telegram id does not fit a 32-bit INTEGER, so every number
+# column is BIGINT (64-bit) on PostgreSQL. SQLite numbers are already 64-bit.
 SCHEMA_PG = SCHEMA.replace(
     "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
-)
+).replace("INTEGER", "BIGINT")
 SCHEMA_PG += """
 CREATE INDEX IF NOT EXISTS idx_history_player
     ON status_history (roblox_id, timestamp);
@@ -260,6 +262,32 @@ SNAPSHOT_SQL = (
     "last_playing = excluded.last_playing, "
     "last_max_players = excluded.last_max_players, "
     "updated_at = excluded.updated_at"
+)
+
+# PostgreSQL number columns that hold ids. Each one becomes BIGINT.
+# The auto number columns are BIGSERIAL already and are not in this list.
+BIGINT_COLUMNS = (
+    ("friends", "user_id"),
+    ("friends", "roblox_id"),
+    ("friends", "last_place_id"),
+    ("friends", "last_playing"),
+    ("friends", "last_max_players"),
+    ("settings", "user_id"),
+    ("status_history", "roblox_id"),
+    ("status_history", "place_id"),
+    ("avatar_sets", "roblox_id"),
+    ("user_settings", "user_id"),
+    ("user_settings", "roblox_user_id"),
+    ("watch_games", "user_id"),
+    ("watch_games", "place_id"),
+    ("known_games", "place_id"),
+    ("users", "user_id"),
+    ("place_watchers", "user_id"),
+    ("place_watchers", "place_id"),
+    ("place_snapshots", "place_id"),
+    ("place_snapshots", "universe_id"),
+    ("place_events", "user_id"),
+    ("place_events", "place_id"),
 )
 
 # Columns added after the first release. Old databases get them here.
@@ -330,6 +358,13 @@ class SQLiteBackend:
     def table_columns(self, con, table):
         return {
             row["name"]
+            for row in con.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+
+    def column_types(self, con, table):
+        """{column: declared type}. SQLite numbers are 64-bit already."""
+        return {
+            row["name"]: (row["type"] or "")
             for row in con.execute(f"PRAGMA table_info({table})").fetchall()
         }
 
@@ -433,6 +468,15 @@ class PostgresBackend:
             (table,),
         ).fetchall()
         return {row["column_name"] for row in rows}
+
+    def column_types(self, con, table):
+        """{column: data type} of one table, or an empty dict."""
+        rows = con.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = ?",
+            (table,),
+        ).fetchall()
+        return {row["column_name"]: row["data_type"] for row in rows}
 
 
 class _PgConn:
@@ -646,6 +690,7 @@ class TrackerDB:
                 continue
             if column not in names:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        self._widen_ids(con)
         # ON CONFLICT needs a real unique key. An old table may not have one.
         try:
             con.execute(
@@ -655,6 +700,36 @@ class TrackerDB:
         except Exception as exc:
             # The shell command above may hit a duplicate; never fail startup.
             log_traceback("Не могу создать уникальный ключ friends", exc)
+
+    def _widen_ids(self, con):
+        """Make every id column BIGINT on PostgreSQL. Runs more than once safely.
+
+        An old Neon table made the number columns INTEGER (32-bit), and a
+        real Roblox id can be larger. The type is read first, so a column
+        that is already BIGINT is not touched again.
+        """
+        if self.backend.name != "postgres":
+            return
+        read_types = getattr(self.backend, "column_types", None)
+        if read_types is None:
+            return
+        cache = {}
+        for table, column in BIGINT_COLUMNS:
+            try:
+                if table not in cache:
+                    cache[table] = read_types(con, table)
+                types = cache[table]
+                if column not in types or types[column] == "bigint":
+                    continue
+                con.execute(
+                    f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT"
+                )
+                log.info("Колонка %s.%s теперь BIGINT", table, column)
+            except Exception as exc:
+                # Never fail startup on one column.
+                log_traceback(
+                    f"Не могу расширить колонку {table}.{column} до BIGINT", exc
+                )
 
     # ---------- friends ----------
 
