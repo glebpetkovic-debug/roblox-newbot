@@ -339,6 +339,31 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     status_cache = {}
     status_ttl = 8
 
+    def build_version():
+        """Deploy stamp for the Mini App: env first, then static files."""
+        raw = os.getenv("APP_VERSION", "").strip()
+        if raw:
+            return raw[:60]
+        stamp = 0.0
+        for name in ("index.html", "app.js", "style.css"):
+            try:
+                stamp = max(
+                    stamp, os.path.getmtime(os.path.join(WEBAPP_DIR, name))
+                )
+            except OSError:
+                continue
+        return str(int(stamp)) if stamp else "dev"
+
+    app_version = build_version()
+    try:
+        friend_limit = max(1, int(os.getenv("ACCOUNT_FRIEND_LIMIT", "200")))
+    except ValueError:
+        friend_limit = 200
+    try:
+        watch_limit = max(1, int(os.getenv("ACCOUNT_WATCH_LIMIT", "50")))
+    except ValueError:
+        watch_limit = 50
+
     @app.after_request
     def add_headers(response):
         # The Mini App runs inside Telegram, on another origin.
@@ -350,7 +375,12 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         ctype = response.headers.get("Content-Type", "")
         if ctype.startswith(("text/", "application/javascript")) and "charset" not in ctype:
             response.headers["Content-Type"] = ctype + "; charset=utf-8"
+        response.headers["X-App-Version"] = app_version
         if ctype.startswith("text/html"):
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        elif request.path.startswith(("/api/version", "/bug")):
+            response.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=300"
@@ -1429,8 +1459,43 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "events": events,
                 "feed_user": feed_user,
                 "reports": reports,
+                "worker": db.get_worker_status(),
+                "limits": {"friends": friend_limit, "watch": watch_limit},
             }
         )
+
+    @app.post("/api/admin/audit/delete")
+    def api_admin_audit_delete():
+        """Delete audit rows only. Friends, games and reports stay."""
+        bad = admin_error()
+        if bad:
+            return bad
+        body = request.get_json(silent=True) or {}
+        event_id = body.get("id")
+        user_id = body.get("user_id")
+        all_events = bool(body.get("all"))
+        if event_id is None and user_id is None and not all_events:
+            return jsonify({"error": "id, user_id or all is missing"}), 400
+        try:
+            if event_id is not None:
+                deleted = db.delete_audit_events(event_id=int(event_id))
+            elif user_id is not None:
+                deleted = db.delete_audit_events(user_id=int(user_id))
+            else:
+                deleted = db.delete_audit_events(all_events=True)
+        except Exception as exc:
+            log.warning("Audit delete failed: %s", database.safe_reason(exc))
+            return jsonify({"error": "the log was not deleted"}), 500
+        audit(
+            "audit_clear",
+            {
+                "id": event_id,
+                "user_id": user_id,
+                "all": all_events,
+                "deleted": deleted,
+            },
+        )
+        return jsonify({"ok": True, "deleted": deleted})
 
     @app.post("/api/audit")
     def api_audit():
@@ -1609,6 +1674,14 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 except Exception as exc:
                     log.warning("Remember game failed: %s", exc)
                     break
+        if not games:
+            log.warning(
+                "Game search empty for %r (mapped %r, list_ok %s, reason %s)",
+                text[:60],
+                (found.get("query") or "")[:60],
+                found.get("ok"),
+                found.get("reason") or "no rows",
+            )
         return jsonify(
             {
                 "query": found.get("query") or "",
@@ -1617,8 +1690,15 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "returned": len(games),
                 # False on a Roblox API error, so "nothing found" stays clear.
                 "list_ok": bool(found.get("ok")),
+                "fallback": bool(found.get("fallback")),
+                "reason": found.get("reason") or "",
             }
         )
+
+    @app.get("/api/version")
+    def api_version():
+        """Small build stamp for the soft deploy update check."""
+        return jsonify({"version": app_version})
 
     @app.post("/api/invite")
     def api_invite():

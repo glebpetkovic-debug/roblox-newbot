@@ -341,7 +341,10 @@ def build_profile_text(profile, snapshot=None):
 
 def build_avatar_message(username, new_items, removed_count=0):
     """Текст уведомления о смене скина."""
-    lines = [f"👕 {html.escape(username)} сменил(а) аватар!"]
+    lines = [
+        f"👕 {html.escape(username)} сменил(а) аватар "
+        "(одежда, жесты и анимации)!"
+    ]
     if new_items:
         lines.append("Новое на аватаре:")
         for item in new_items[:8]:
@@ -963,8 +966,10 @@ def place_watch_loop(stop_event, tick=PLACE_CHECK_SECONDS):
     while not stop_event.wait(tick):
         try:
             check_place_updates()
-        except Exception:
+            db.record_worker_tick("places")
+        except Exception as exc:
             log.exception("Проверка обновлений игр упала")
+            db.record_worker_tick("places", database.safe_reason(exc))
 
 
 def check_avatar(user_id, friend, notify=True):
@@ -1307,8 +1312,10 @@ def checker_loop(stop_event, tick=20):
                         len(checked or []),
                         per_user.get(user_id, 0),
                     )
-        except Exception:
+            db.record_worker_tick("friends")
+        except Exception as exc:
             log.exception("Фоновая проверка упала")
+            db.record_worker_tick("friends", database.safe_reason(exc))
         stop_event.wait(tick)
     log.info("Фоновая проверка остановлена")
 

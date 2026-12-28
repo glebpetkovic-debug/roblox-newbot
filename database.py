@@ -134,6 +134,7 @@ TABLES = (
     "asset_prices",
     "audit_events",
     "reports",
+    "worker_status",
 )
 
 SCHEMA = """
@@ -274,6 +275,14 @@ CREATE TABLE IF NOT EXISTS reports (
     screen     TEXT,
     page       TEXT,
     created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS worker_status (
+    name       TEXT PRIMARY KEY,
+    last_seen  TEXT,
+    last_error TEXT,
+    error_at   TEXT,
+    ticks      INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -1653,6 +1662,77 @@ class TrackerDB:
                 (max(1, min(200, int(limit))),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ---------- audit cleanup: only audit_events, never friends ----------
+
+    def delete_audit_events(self, event_id=None, user_id=None, all_events=False):
+        """Delete audit rows. Return how many rows were removed.
+
+        One row by id, every row of one chat, or the whole log. No other
+        table is touched.
+        """
+        with self._connect() as con:
+            if event_id is not None:
+                result = con.execute(
+                    "DELETE FROM audit_events WHERE id = ?", (int(event_id),)
+                )
+            elif user_id is not None:
+                result = con.execute(
+                    "DELETE FROM audit_events WHERE user_id = ?", (int(user_id),)
+                )
+            elif all_events:
+                result = con.execute("DELETE FROM audit_events")
+            else:
+                return 0
+        try:
+            return max(0, int(result.rowcount))
+        except (TypeError, ValueError):
+            return 0
+
+    # ---------- worker health ----------
+
+    def record_worker_tick(self, name, error=None):
+        """Remember that a background worker ran, and its last error."""
+        name = str(name or "worker")[:40]
+        stamp = now_iso()
+        try:
+            with self._connect() as con:
+                if error:
+                    con.execute(
+                        "INSERT INTO worker_status "
+                        "(name, last_seen, last_error, error_at, ticks) "
+                        "VALUES (?, ?, ?, ?, 1) "
+                        "ON CONFLICT (name) DO UPDATE SET "
+                        "last_seen = excluded.last_seen, "
+                        "last_error = excluded.last_error, "
+                        "error_at = excluded.error_at, "
+                        "ticks = worker_status.ticks + 1",
+                        (name, stamp, str(error)[:300], stamp),
+                    )
+                else:
+                    con.execute(
+                        "INSERT INTO worker_status (name, last_seen, ticks) "
+                        "VALUES (?, ?, 1) "
+                        "ON CONFLICT (name) DO UPDATE SET "
+                        "last_seen = excluded.last_seen, "
+                        "ticks = worker_status.ticks + 1",
+                        (name, stamp),
+                    )
+            return True
+        except Exception:
+            log.warning("Не могу записать состояние воркера %s", name)
+            return False
+
+    def get_worker_status(self):
+        """Rows of worker_status, newest first."""
+        try:
+            with self._connect() as con:
+                rows = con.execute(
+                    "SELECT * FROM worker_status ORDER BY name"
+                ).fetchall()
+            return [dict(row) for row in rows]
+        except Exception:
+            return []
 
     # ---------- backup ----------
 

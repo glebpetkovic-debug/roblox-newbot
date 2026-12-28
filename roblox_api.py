@@ -18,6 +18,7 @@ import time
 import uuid
 
 import requests
+from requests.adapters import HTTPAdapter
 
 import config
 
@@ -44,14 +45,29 @@ GENRE_QUERIES = (
     (("побег из тюрьмы", "prison"), "prison"),
     (("блокс фрут", "blox fruits"), "blox fruits"),
     (("адопт", "adopt me"), "adopt me"),
-    (("хоррор", "хороп", "хорр", "ужас", "страшил", "horror", "scary"), "horror scary"),
-    (("качалка", "тренаж", "gym", "workout", "lifting", "strength"), "gym lifting simulator"),
-    (("симулятор", "симул", "simulator"), "simulator"),
-    (("паркур", "parkour", "паркоур"), "obby parkour"),
-    (("обби", "полоса препятств", "obbi", "obby"), "obby parkour"),
-    (("стрелял", "тир", "shooter", "fps", "gun"), "shooter"),
+    (
+        (
+            "хоррор", "хороп", "хорр", "ужас", "страшил", "horror",
+            "scary", "doors", "двер", "mimic", "маньяк",
+        ),
+        "horror scary doors mimic",
+    ),
+    (
+        (
+            "качалка", "тренаж", "зал", "gym", "workout", "lifting",
+            "strength", "muscle",
+        ),
+        "muscle legends gym lifting simulator",
+    ),
+    (("симулятор", "симул", "simulator", "sim"), "simulator"),
+    (("паркур", "parkour", "паркоур", "parkor"), "obby parkour tower of hell"),
+    (
+        ("обби", "полоса препятств", "obbi", "obby", "tower of hell"),
+        "obby parkour tower of hell",
+    ),
+    (("стрелял", "тир", "shooter", "fps", "gun", "шутер"), "shooter"),
     (("выжив", "survival", "survive"), "survival"),
-    (("гонк", "racing", "race"), "racing"),
+    (("гонк", "racing", "race", "drive", "driving", "езда"), "racing drive"),
     (("ролев", "рп", "roleplay"), "roleplay"),
     (("башн", "tower"), "tower"),
     (("побег", "escape"), "escape"),
@@ -64,6 +80,82 @@ GENRE_QUERIES = (
     (("драк", "битв", "fighting", "battle"), "battle"),
     (("майнкрафт", "minecraft"), "minecraft"),
     (("город", "city"), "city"),
+)
+
+
+# A word typed on the wrong keyboard layout, e.g. "rjhhjh" -> "хоррор".
+_LAYOUT_EN_RU = str.maketrans(
+    "qwertyuiop[]asdfghjkl;'zxcvbnm,./",
+    "йцукенгшщзхъфывапролджэячсмитьбю.",
+)
+
+# Local catalog: shown when every Roblox source is empty or fails, so the
+# search never returns an empty screen. ((words to look for), [(place, name)]).
+FALLBACK_CATALOG = (
+    (
+        ("хоррор", "хороп", "ужас", "страшил", "horror", "scary", "doors", "двер", "mimic"),
+        (
+            (6516141723, "Doors"),
+            (4623386862, "Piggy"),
+            (142823291, "Murder Mystery 2"),
+        ),
+    ),
+    (
+        ("качалка", "тренаж", "зал", "gym", "workout", "lifting", "muscle"),
+        (
+            (3623096087, "Muscle Legends"),
+            (920587237, "Adopt Me!"),
+        ),
+    ),
+    (
+        ("паркур", "обби", "obby", "parkour", "tower of hell"),
+        (
+            (1962086868, "Tower of Hell"),
+            (6516141723, "Doors"),
+        ),
+    ),
+    (
+        ("гонк", "racing", "race", "drive", "driving", "езда"),
+        (
+            (606849621, "Jailbreak"),
+            (1224212277, "Mad City"),
+        ),
+    ),
+    (
+        ("стрелял", "shooter", "fps", "gun", "шутер"),
+        (
+            (292439477, "Phantom Forces"),
+            (286090429, "Arsenal"),
+        ),
+    ),
+    (
+        ("симулятор", "simulator", "sim"),
+        (
+            (2753915549, "Blox Fruits"),
+            (920587237, "Adopt Me!"),
+        ),
+    ),
+    (
+        ("побег", "prison", "тюрьм"),
+        (
+            (155615604, "Prison Life"),
+            (606849621, "Jailbreak"),
+        ),
+    ),
+)
+
+# Well-known games, the last resort for a query with no genre.
+POPULAR_FALLBACK = (
+    (920587237, "Adopt Me!"),
+    (4924922222, "Brookhaven RP"),
+    (2753915549, "Blox Fruits"),
+    (1962086868, "Tower of Hell"),
+    (6516141723, "Doors"),
+    (142823291, "Murder Mystery 2"),
+    (606849621, "Jailbreak"),
+    (370731277, "MeepCity"),
+    (286090429, "Arsenal"),
+    (3623096087, "Muscle Legends"),
 )
 
 
@@ -106,15 +198,24 @@ def _word_hit(raw, tokens, word):
 
 
 def map_game_query(text):
-    """A Roblox search query for a free-text genre in Russian or English."""
-    raw = " ".join(str(text or "").lower().split())
+    """A Roblox search query for a free-text genre in Russian or English.
+
+    Spacing, case, ё/е, a near spelling ("хороп") and a wrong keyboard
+    layout ("rjhhjh") all reach the same genre.
+    """
+    raw = " ".join(str(text or "").lower().replace("ё", "е").split())
     if not raw:
         return ""
-    tokens = re.findall(r"[\w\-]+", raw)
-    for words, query in GENRE_QUERIES:
-        for word in words:
-            if _word_hit(raw, tokens, word):
-                return query
+    swapped = raw.translate(_LAYOUT_EN_RU)
+    for candidate in (raw, swapped):
+        tokens = re.findall(r"[\w\-]+", candidate)
+        for words, query in GENRE_QUERIES:
+            for word in words:
+                if _word_hit(candidate, tokens, word.replace("ё", "е")):
+                    return query
+    # Latin gibberish on the Russian layout becomes readable words.
+    if swapped != raw and re.search(r"[а-я]", swapped):
+        return swapped[:80]
     return raw[:80]
 
 PROFILE_URL = "https://www.roblox.com/users/{}/profile"
@@ -184,6 +285,9 @@ USER_CACHE_SECONDS = 300
 GAMES_CACHE_SECONDS = 120
 MEDIA_CACHE_SECONDS = 300
 CACHE_MAX_ITEMS = 1000
+# How many Roblox calls may run at once, and the hard wall for a game search.
+REQUEST_SLOTS = 6
+SEARCH_DEADLINE_SECONDS = 4.5
 
 # Asset type ids of the economy API, as a fallback for a slot name.
 ASSET_SLOTS = {
@@ -346,7 +450,20 @@ class RobloxAPI:
         # {(kind, ...): (expires_at, value)} for the frequent read calls.
         self._ttl_cache = {}
         self._ttl_lock = threading.Lock()
-        self.session = session or requests.Session()
+        # One request at a time per slot. A slow Roblox answer must not open
+        # a hundred sockets.
+        self._sem = threading.BoundedSemaphore(REQUEST_SLOTS)
+        # Single flight: equal parallel searches share one set of calls.
+        self._flight = {}
+        self._flight_lock = threading.Lock()
+        if session is not None:
+            self.session = session
+        else:
+            self.session = requests.Session()
+            # Keep-alive pool: a repeated call reuses the open connection.
+            adapter = HTTPAdapter(pool_connections=10, pool_maxsize=REQUEST_SLOTS)
+            self.session.mount("https://", adapter)
+            self.session.mount("http://", adapter)
         self.session.headers.update(
             {
                 "User-Agent": "RobloxTrackerBot/1.0",
@@ -393,7 +510,19 @@ class RobloxAPI:
         """Use a database for asset prices, so a restart keeps them."""
         self.price_store = store
 
+    def _flight_lock_for(self, key):
+        """The lock of one in-flight key, so twins wait instead of repeat."""
+        with self._flight_lock:
+            lock = self._flight.get(key)
+            if lock is None:
+                if len(self._flight) > 200:
+                    self._flight.clear()
+                lock = threading.Lock()
+                self._flight[key] = lock
+            return lock
+
     def _request(self, method, url, **kwargs):
+        timeout = kwargs.pop("timeout", None) or self.timeout
         last_error = "unknown error"
         csrf_retried = False
         attempt = 0
@@ -401,9 +530,10 @@ class RobloxAPI:
         while attempt < budget:
             attempt += 1
             try:
-                resp = self.session.request(
-                    method, url, timeout=self.timeout, **kwargs
-                )
+                with self._sem:
+                    resp = self.session.request(
+                        method, url, timeout=timeout, **kwargs
+                    )
             except requests.RequestException as exc:
                 last_error = f"network error: {exc}"
                 log.warning("Request failed: %s", last_error)
@@ -911,6 +1041,101 @@ class RobloxAPI:
         }
 
     def search_games(self, text, limit=12):
+        """Cached, single-flight search that never returns an empty screen.
+
+        One hard wall of SEARCH_DEADLINE_SECONDS covers every source. When
+        all Roblox sources fail or time out, the local catalog answers.
+        """
+        limit = max(1, min(50, int(limit)))
+        raw = " ".join(str(text or "").lower().replace("ё", "е").split())
+        query = map_game_query(text)
+        if not query:
+            return {"games": [], "query": "", "ok": True, "reason": "empty query"}
+        cache_key = ("game_search", raw, limit)
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return json.loads(json.dumps(cached))
+        # Two equal searches share one set of Roblox calls.
+        with self._flight_lock_for(cache_key):
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return json.loads(json.dumps(cached))
+            box = {}
+
+            def work():
+                try:
+                    box["value"] = self._search_games_direct(text, limit)
+                except Exception as exc:  # a source failure is not a crash
+                    box["error"] = exc
+
+            worker = threading.Thread(target=work, daemon=True)
+            worker.start()
+            worker.join(SEARCH_DEADLINE_SECONDS)
+            if "value" in box:
+                result = box["value"]
+            else:
+                reason = "timeout" if "error" not in box else "source error"
+                print(
+                    "GAME_SEARCH_SLOW input=%r mapped=%r reason=%s"
+                    % (raw[:60], query, reason),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                result = {
+                    "games": [],
+                    "query": query,
+                    "ok": False,
+                    "reason": reason,
+                }
+            result = self._with_local_fallback(result, query, raw)
+            if not result.get("games"):
+                print(
+                    "GAME_SEARCH_EMPTY input=%r mapped=%r ok=%s reason=%s"
+                    % (
+                        raw[:60],
+                        query,
+                        result.get("ok"),
+                        result.get("reason") or "no rows",
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+            self._cache_put(cache_key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
+            return result
+
+    def _with_local_fallback(self, result, query, raw):
+        """Fill an empty search from the trusted local catalog."""
+        result = dict(result or {})
+        if result.get("games"):
+            return result
+        words = [w for w in re.split(r"[^\w\-]+", (raw or "") + " " + (query or "")) if w]
+        picked = None
+        for genre_words, items in FALLBACK_CATALOG:
+            for word in genre_words:
+                if word in raw or any(_edit_distance(w, word, 2) <= 2 for w in words if len(w) > 3):
+                    picked = items
+                    break
+            if picked:
+                break
+        if not picked:
+            picked = POPULAR_FALLBACK
+        games = []
+        for place_id, name in list(picked)[:12]:
+            games.append(
+                {
+                    "place_id": place_id,
+                    "universe_id": None,
+                    "name": name,
+                    "playing": None,
+                }
+            )
+        result["games"] = games
+        result["fallback"] = True
+        result["ok"] = True
+        result["reason"] = result.get("reason") or "local catalog"
+        return result
+
+    def _search_games_direct(self, text, limit=12):
         """Roblox games for a genre or a description in Russian or English.
 
         Returns {'games': [{'place_id', 'universe_id', 'name', 'playing'}],
@@ -950,6 +1175,12 @@ class RobloxAPI:
                 source_ok = True
             except RobloxAPIError as exc:
                 log.warning("Game search failed for %r: %s", candidate, exc)
+                print(
+                    "GAME_SEARCH_SOURCE_FAIL source=omni query=%r reason=%s"
+                    % (candidate[:40], exc),
+                    file=sys.stderr,
+                    flush=True,
+                )
                 data = {}
             for item in (data or {}).get("searchResults") or []:
                 if not isinstance(item, dict):
@@ -982,6 +1213,12 @@ class RobloxAPI:
                     source_ok = True
                 except RobloxAPIError as exc:
                     log.warning("Catalog game search failed for %r: %s", candidate, exc)
+                    print(
+                        "GAME_SEARCH_SOURCE_FAIL source=catalog query=%r reason=%s"
+                        % (candidate[:40], exc),
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     data = {}
                 for row in (data or {}).get("games") or []:
                     if not isinstance(row, dict):
@@ -1103,6 +1340,22 @@ class RobloxAPI:
         return servers
 
     def get_server_page(self, place_id, sort_order="Asc", cursor=None, limit=100):
+        """Single-flight wrapper: equal parallel page calls share one answer."""
+        place_id = _as_int(place_id)
+        if not place_id:
+            return [], None, None
+        order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
+        key = (
+            "server_page",
+            place_id,
+            order,
+            str(cursor or ""),
+            max(1, min(100, int(limit))),
+        )
+        with self._flight_lock_for(key):
+            return self._get_server_page_direct(place_id, sort_order, cursor, limit)
+
+    def _get_server_page_direct(self, place_id, sort_order="Asc", cursor=None, limit=100):
         """One page of public servers: ([servers], next_page_cursor, fetched_at).
 
         The caller walks the pages itself, so it never asks for the whole

@@ -22,6 +22,28 @@
   border: 1px solid rgba(255, 255, 255, .1);
 }
 
+/* deploy update bar */
+
+.update-bar {
+  position: sticky;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(47, 124, 255, .18);
+  border: 1px solid rgba(47, 124, 255, .35);
+}
+
+/* games quick chips and history */
+
+.game-history { margin-top: 4px; }
+.game-result .actions { flex-wrap: wrap; }
+.audit-row .audit-del { flex: 0 0 auto; padding: 2px 8px; }
+
 /* passport card */
 
 .passport {

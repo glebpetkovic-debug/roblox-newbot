@@ -2,6 +2,17 @@
 
 const tg = window.Telegram && window.Telegram.WebApp;
 
+function haptic(kind) {
+  try {
+    if (tg && tg.HapticFeedback) {
+      if (kind === "success") tg.HapticFeedback.notificationOccurred("success");
+      else tg.HapticFeedback.impactOccurred(kind || "light");
+    }
+  } catch (err) {
+    // Haptics are a bonus, not a requirement.
+  }
+}
+
 if (tg) {
   tg.ready();
   tg.expand();
@@ -67,6 +78,12 @@ const I18N = {
     games_mapped: "Roblox search: {query}",
     games_play: "Play",
     games_find_server: "Find an empty server",
+    games_share: "Share",
+    games_history: "Recent searches:",
+    games_fallback: "Roblox did not answer. These are known games from the local list.",
+    games_shared: "Link copied.",
+    update_ready: "A new build is ready.",
+    update_reload: "Reload",
     subtitle_games: "Find games by genre",
     invite_title: "Invite Card",
     invite_desc: "Make a join link and a ready message to forward.",
@@ -124,6 +141,15 @@ const I18N = {
     admin_filter_all: "All users",
     admin_reports: "Complaints",
     admin_reports_empty: "No complaints yet.",
+    admin_worker: "Worker health",
+    admin_worker_empty: "The worker did not report yet.",
+    admin_worker_last: "Last poll",
+    admin_worker_ticks: "polls",
+    admin_worker_error: "Last error",
+    admin_limits: "Account limits",
+    admin_clear_user: "Clear this user",
+    admin_clear_all: "Clear the whole log",
+    admin_clear_fail: "Could not delete the log: ",
     place_watch_title: "Place Update Watcher",
     place_watch_desc: "Get a push when the game itself updates, and when a friend joins it.",
     place_watch_go: "Watch place",
@@ -338,6 +364,12 @@ const I18N = {
     games_mapped: "Запрос в Roblox: {query}",
     games_play: "Играть",
     games_find_server: "Найти пустой сервер",
+    games_share: "Поделиться",
+    games_history: "Недавние запросы:",
+    games_fallback: "Roblox не ответил. Это известные игры из локального списка.",
+    games_shared: "Ссылка скопирована.",
+    update_ready: "Готова новая сборка.",
+    update_reload: "Обновить",
     subtitle_games: "Поиск игр по жанру",
     invite_title: "Карточка приглашения",
     invite_desc: "Создайте ссылку входа и готовое сообщение для пересылки.",
@@ -395,6 +427,15 @@ const I18N = {
     admin_filter_all: "Все пользователи",
     admin_reports: "Жалобы",
     admin_reports_empty: "Жалоб пока нет.",
+    admin_worker: "Состояние воркера",
+    admin_worker_empty: "Воркер ещё не отчитывался.",
+    admin_worker_last: "Последний опрос",
+    admin_worker_ticks: "опросов",
+    admin_worker_error: "Последняя ошибка",
+    admin_limits: "Лимиты аккаунтов",
+    admin_clear_user: "Очистить по пользователю",
+    admin_clear_all: "Очистить весь лог",
+    admin_clear_fail: "Не удалось удалить лог: ",
     place_watch_title: "Наблюдение за обновлениями",
     place_watch_desc: "Уведомление, когда игра обновилась или друг зашёл в неё.",
     place_watch_go: "Следить за местом",
@@ -996,6 +1037,7 @@ function switchView(view) {
   // An answer for the tab we leave must not paint into the new tab.
   cancelAllRequests(view === "stats" ? "stats" : view);
   currentView = view;
+  haptic("light");
   logClick("view_" + view, { tab: view });
   backBtn.classList.add("hidden");
   detailView.classList.add("hidden");
@@ -2332,17 +2374,91 @@ function gameSearchCard(game) {
     ? '<a class="btn primary" href="' + escapeHtml(game.web_join_url) +
       '" target="_blank" rel="noopener">' + t("games_play") + "</a>"
     : "";
+  const players = game.playing != null
+    ? '<span class="muted small">' + fmt(game.playing) + " " + t("players") + "</span>"
+    : "";
+  const shareLink = "https://www.roblox.com/games/" + encodeURIComponent(game.place_id);
   return (
     '<div class="radar-card server-card game-result">' +
       '<div class="row"><b>' + escapeHtml(game.name || "place " + game.place_id) + "</b>" +
-        '<span class="muted small">' + fmt(game.playing) + " " + t("players") + "</span></div>" +
+        players + "</div>" +
       '<div class="muted small">Place ID ' + fmt(game.place_id) + "</div>" +
       '<div class="actions">' + play +
         '<button class="btn ghost game-empty" type="button" data-place="' + game.place_id + '">' +
           t("games_find_server") + "</button>" +
+        '<button class="btn ghost game-share" type="button" data-share="' +
+          escapeHtml(shareLink) + '" data-name="' + escapeHtml(game.name || "") + '">' +
+          t("games_share") + "</button>" +
       "</div>" +
     "</div>"
   );
+}
+
+const GAME_HISTORY_KEY = "rf-game-history";
+const GAME_QUICK = ["хоррор", "паркур", "качалка", "симулятор", "гонки", "doors"];
+
+function gameHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GAME_HISTORY_KEY) || "[]");
+    return Array.isArray(saved) ? saved.filter((item) => typeof item === "string").slice(0, 6) : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function rememberGameQuery(query) {
+  const list = gameHistory().filter((item) => item.toLowerCase() !== query.toLowerCase());
+  list.unshift(query);
+  try {
+    localStorage.setItem(GAME_HISTORY_KEY, JSON.stringify(list.slice(0, 6)));
+  } catch (err) {
+    // A full storage must not stop the search.
+  }
+  renderGameChips();
+}
+
+function renderGameChips() {
+  const quick = el("games-quick");
+  const history = el("games-history");
+  const chip = (query) =>
+    '<button class="chip game-quick" type="button" data-q="' + escapeHtml(query) + '">' +
+      escapeHtml(query) + "</button>";
+  if (quick) quick.innerHTML = GAME_QUICK.map(chip).join("");
+  if (history) {
+    const list = gameHistory();
+    history.innerHTML = list.length
+      ? '<span class="muted small">' + t("games_history") + "</span>" + list.map(chip).join("")
+      : "";
+  }
+  [quick, history].forEach((box) => {
+    if (!box) return;
+    box.querySelectorAll(".game-quick").forEach((button) => {
+      button.addEventListener("click", () => {
+        el("games-query").value = button.dataset.q || "";
+        searchGames();
+      });
+    });
+  });
+}
+
+async function shareGame(link, name) {
+  const text = name ? name + " — " + link : link;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: name || "Roblox", url: link });
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showError(t("games_shared"));
+      return;
+    }
+    const share = "https://t.me/share/url?url=" + encodeURIComponent(link) +
+      "&text=" + encodeURIComponent(name || "Roblox");
+    window.open(share, "_blank", "noopener");
+  } catch (err) {
+    showError(t("games_api_error") + " " + err.message);
+  }
 }
 
 async function searchGames() {
@@ -2370,15 +2486,25 @@ async function searchGames() {
         (data.list_ok === false ? t("games_api_error") : t("games_empty")) + "</p>";
       return;
     }
-    const head = data.query
+    rememberGameQuery(query);
+    haptic("light");
+    const head = (data.query
       ? '<p class="muted small">' + escapeHtml(t("games_mapped", { query: data.query })) + "</p>"
-      : "";
+      : "") + (data.fallback
+      ? '<p class="muted small game-note">' + escapeHtml(t("games_fallback")) + "</p>"
+      : "");
     el("games-body").innerHTML = head + games.map(gameSearchCard).join("");
     el("games-body").querySelectorAll(".game-empty").forEach((button) => {
       button.addEventListener("click", () => {
         el("finder-place").value = button.dataset.place;
         switchView("tools");
         loadServers();
+      });
+    });
+    el("games-body").querySelectorAll(".game-share").forEach((button) => {
+      button.addEventListener("click", () => {
+        haptic("light");
+        shareGame(button.dataset.share, button.dataset.name);
       });
     });
   } catch (err) {
@@ -2395,6 +2521,7 @@ el("games-query").addEventListener("keydown", (event) => {
     searchGames();
   }
 });
+renderGameChips();
 
 /* ---------- Tools: games of the linked account ---------- */
 
@@ -2657,9 +2784,11 @@ function adminFeedBlock(data) {
   const rows = (data.events || []).map((event) => {
     const who = event.username || names[String(event.user_id)] || "ID " + fmt(event.user_id);
     return (
-      '<div class="audit-row">' +
+      '<div class="audit-row" data-id="' + escapeHtml(String(event.id)) + '">' +
         '<div class="row"><b>' + escapeHtml(event.action || "") + "</b>" +
-          '<span class="muted small">' + escapeHtml(event.created_at || "") + "</span></div>" +
+          '<span class="muted small">' + escapeHtml(event.created_at || "") + "</span>" +
+          '<button class="chip audit-del" type="button" data-id="' +
+            escapeHtml(String(event.id)) + '" aria-label="delete">✕</button></div>' +
         '<div class="muted small">' + escapeHtml(who) + " · ID " + fmt(event.user_id) + "</div>" +
         '<div class="muted small audit-meta">' + escapeHtml(metaText(event.meta)) + "</div>" +
       "</div>"
@@ -2675,6 +2804,7 @@ function adminFeedBlock(data) {
     "</div>"
   ).join("");
   return (
+    adminWorkerBlock(data) +
     '<section class="panel">' +
       "<h3>" + t("admin_reports") + "</h3>" +
       (reports || '<p class="muted small">' + t("admin_reports_empty") + "</p>") +
@@ -2683,9 +2813,70 @@ function adminFeedBlock(data) {
       "<h3>" + t("admin_feed") +
         (adminUserFilter ? " · " + escapeHtml(names[adminUserFilter] || adminUserFilter) : "") +
       "</h3>" +
+      '<div class="actions">' +
+        (adminUserFilter
+          ? '<button class="btn ghost audit-clear-user" type="button">' + t("admin_clear_user") + "</button>"
+          : "") +
+        '<button class="btn ghost audit-clear-all" type="button">' + t("admin_clear_all") + "</button>" +
+      "</div>" +
       (rows || '<p class="muted small">' + t("admin_feed_empty") + "</p>") +
     "</section>"
   );
+}
+
+function adminWorkerBlock(data) {
+  const rows = (data.worker || []).map((worker) =>
+    '<div class="audit-row">' +
+      '<div class="row"><b>' + escapeHtml(worker.name || "worker") + "</b>" +
+        '<span class="muted small">' + fmt(worker.ticks) + " " + t("admin_worker_ticks") + "</span></div>" +
+      '<div class="muted small">' + t("admin_worker_last") + ": " +
+        escapeHtml(worker.last_seen || "—") + "</div>" +
+      (worker.last_error
+        ? '<div class="muted small audit-meta">' + t("admin_worker_error") + ": " +
+          escapeHtml(worker.last_error) + " · " + escapeHtml(worker.error_at || "") + "</div>"
+        : "") +
+    "</div>"
+  ).join("");
+  const limits = data.limits || {};
+  return (
+    '<section class="panel">' +
+      "<h3>" + t("admin_worker") + "</h3>" +
+      (rows || '<p class="muted small">' + t("admin_worker_empty") + "</p>") +
+      (limits.friends
+        ? '<p class="muted small">' + t("admin_limits") + ": " +
+          fmt(limits.friends) + " · " + fmt(limits.watch) + "</p>"
+        : "") +
+    "</section>"
+  );
+}
+
+async function deleteAudit(payload) {
+  const before = lastAdmin && Array.isArray(lastAdmin.events)
+    ? JSON.parse(JSON.stringify(lastAdmin.events))
+    : null;
+  if (lastAdmin && Array.isArray(lastAdmin.events)) {
+    if (payload.all) lastAdmin.events = [];
+    else if (payload.user_id != null) {
+      lastAdmin.events = lastAdmin.events.filter(
+        (event) => String(event.user_id) !== String(payload.user_id)
+      );
+    } else {
+      lastAdmin.events = lastAdmin.events.filter(
+        (event) => String(event.id) !== String(payload.id)
+      );
+    }
+    renderAdmin(lastAdmin);
+  }
+  haptic("medium");
+  try {
+    await fetchJson("/api/admin/audit/delete", { method: "POST", body: payload, ttl: 0 });
+  } catch (err) {
+    if (before && lastAdmin) {
+      lastAdmin.events = before;
+      renderAdmin(lastAdmin);
+    }
+    showError(t("admin_clear_fail") + err.message);
+  }
 }
 
 function fillAdminUserSelect(data) {
@@ -2739,6 +2930,11 @@ function renderAdmin(data) {
         '<div class="row"><span>' + t("telegram_id") + "</span><b>" + fmt(user.user_id) + "</b></div>" +
         '<div class="row"><span>' + t("first_seen") + "</span><b>" + escapeHtml(user.first_seen || "—") + "</b></div>" +
         '<div class="row"><span>' + t("last_active") + "</span><b>" + escapeHtml(user.last_seen || "—") + "</b></div>" +
+        (data.limits
+          ? '<div class="row"><span>' + t("admin_limits") + "</span><b>" +
+            fmt((user.friends || []).length) + "/" + fmt(data.limits.friends) + " · " +
+            fmt((user.watch_games || []).length) + "/" + fmt(data.limits.watch) + "</b></div>"
+          : "") +
         (friends ? '<ul class="items">' + friends + "</ul>" : '<p class="muted small">' + t("no_friends_user") + "</p>") +
         (games ? '<ul class="items">' + games + "</ul>" : "") +
       "</section>"
@@ -2749,6 +2945,17 @@ function renderAdmin(data) {
     summary +
     adminFeedBlock(data) +
     (cards || '<p class="muted small">' + t("no_users") + "</p>");
+  el("admin-body").querySelectorAll(".audit-del").forEach((button) => {
+    button.addEventListener("click", () => deleteAudit({ id: Number(button.dataset.id) }));
+  });
+  const clearUser = el("admin-body").querySelector(".audit-clear-user");
+  if (clearUser) {
+    clearUser.addEventListener("click", () => deleteAudit({ user_id: Number(adminUserFilter) }));
+  }
+  const clearAll = el("admin-body").querySelector(".audit-clear-all");
+  if (clearAll) {
+    clearAll.addEventListener("click", () => deleteAudit({ all: true }));
+  }
 }
 
 async function loadAdmin() {
@@ -2804,6 +3011,7 @@ async function sendReport() {
       },
     });
     el("report-text").value = "";
+    haptic("success");
     box.textContent = data.forwarded ? t("report_ok") : t("report_saved");
   } catch (err) {
     box.textContent = "";
@@ -2837,6 +3045,34 @@ autoRefreshTimer = setInterval(autoRefresh, AUTO_REFRESH_MS);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") autoRefresh();
 });
+
+/* ---------- soft deploy update check ---------- */
+
+let knownVersion = null;
+
+async function checkVersion() {
+  try {
+    const data = await fetchJson(apiUrl("/api/version"), { ttl: 0 });
+    if (!data || !data.version) return;
+    if (knownVersion && data.version !== knownVersion) {
+      const bar = el("update-bar");
+      if (bar) bar.classList.remove("hidden");
+    }
+    knownVersion = data.version;
+  } catch (err) {
+    // A version check never shows an error.
+  }
+}
+
+const updateGo = el("update-go");
+if (updateGo) {
+  updateGo.addEventListener("click", () => {
+    // The signed user_id stays in the query string, so the reload keeps it.
+    location.reload();
+  });
+}
+setInterval(checkVersion, 120000);
+checkVersion();
 
 /* ---------- language switch ---------- */
 
