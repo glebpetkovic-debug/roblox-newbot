@@ -71,6 +71,10 @@ const I18N = {
     my_games_created: "Created games",
     my_games_friends: "Friends are playing",
     my_games_recent: "Continue playing",
+    finder_my_games: "My last games",
+    finder_no_account: "Link your Roblox account to see your games here.",
+    finder_no_games: "No games yet. Enter a place ID — it will appear here next time.",
+    finder_link_account: "Link account",
     recent_no_cookie: "Recent games need ROBLOX_COOKIE on the server. Favorites and created games still work.",
     recent_auth_denied: "Roblox refused the server cookie. Set a fresh ROBLOX_COOKIE to see recent games.",
     recent_empty: "No recent games yet.",
@@ -305,6 +309,10 @@ const I18N = {
     my_games_created: "Созданные игры",
     my_games_friends: "Играют друзья",
     my_games_recent: "Продолжить играть",
+    finder_my_games: "Мои последние игры",
+    finder_no_account: "Привяжите аккаунт Roblox, чтобы видеть здесь свои игры.",
+    finder_no_games: "Игр пока нет. Введите ID места — в следующий раз оно будет здесь.",
+    finder_link_account: "Привязать аккаунт",
     recent_no_cookie: "Недавние игры требуют ROBLOX_COOKIE на сервере. Избранные и созданные игры работают и так.",
     recent_auth_denied: "Roblox отклонил cookie сервера. Поставьте свежий ROBLOX_COOKIE, чтобы видеть недавние игры.",
     recent_empty: "Недавних игр пока нет.",
@@ -2167,17 +2175,14 @@ function renderGames(data) {
     (!groups && !note ? '<p class="muted small">' + t("no_games_yet") + "</p>" : "") +
     "</div>";
 
-  ["finder-games", "invite-games", "watch-games"].forEach((boxId) => {
+  ["invite-games", "watch-games"].forEach((boxId) => {
     const box = el(boxId);
     if (!box) return;
     box.innerHTML = html;
     box.querySelectorAll(".game-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         const place = chip.dataset.place;
-        if (boxId === "finder-games") {
-          el("finder-place").value = place;
-          loadServers();
-        } else if (boxId === "invite-games") {
+        if (boxId === "invite-games") {
           el("invite-place").value = place;
           makeInvite();
         } else {
@@ -2187,7 +2192,46 @@ function renderGames(data) {
       });
     });
   });
+  renderFinderGames(data);
   renderAccount(data);
+}
+
+// The Server Finder shows the games of this chat, never the games of friends.
+function renderFinderGames(data) {
+  const box = el("finder-games");
+  if (!box) return;
+  const games = asArray(data.mine)
+    .filter((item) => item && typeof item === "object" && item.place_id)
+    .slice(0, 5);
+  if (!games.length) {
+    const linked = !!(data && data.roblox_user_id);
+    box.innerHTML =
+      '<p class="muted small">' + t(linked ? "finder_no_games" : "finder_no_account") + "</p>" +
+      (linked
+        ? ""
+        : '<div class="actions"><button class="chip" id="finder-link" type="button">' +
+          t("finder_link_account") + "</button></div>");
+    const button = el("finder-link");
+    if (button) {
+      button.addEventListener("click", () => {
+        const input = el("my-roblox");
+        if (!input) return;
+        input.scrollIntoView({ block: "center" });
+        input.focus();
+      });
+    }
+    return;
+  }
+  box.innerHTML =
+    '<div class="game-pick"><span class="muted small">' + t("finder_my_games") + "</span>" +
+      '<div class="game-chip-row">' + games.map(gameChip).join("") + "</div>" +
+    "</div>";
+  box.querySelectorAll(".game-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      el("finder-place").value = chip.dataset.place;
+      loadServers();
+    });
+  });
 }
 
 async function loadMyGames() {

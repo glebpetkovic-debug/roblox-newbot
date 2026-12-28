@@ -566,6 +566,38 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             )
         return everyone
 
+    def my_recent_games(user_id, limit=5):
+        """Last games of this chat: one row per place, newest first."""
+        items = []
+        for row in db.get_user_games(user_id, limit=limit):
+            try:
+                place_id = int(row["place_id"])
+            except (TypeError, ValueError):
+                continue
+            name = row.get("name") or db.game_name(place_id)
+            items.append(
+                {
+                    "place_id": place_id,
+                    "universe_id": row.get("universe_id"),
+                    "name": name or f"place {place_id}",
+                    "seen_at": row.get("seen_at"),
+                }
+            )
+        return items
+
+    def remember_my_game(user_id, place_id, name=None, universe_id=None):
+        """Store one game for this chat. A failure never blocks a screen."""
+        if not user_id or not place_id:
+            return
+        try:
+            db.remember_user_game(user_id, place_id, name, universe_id)
+        except Exception as exc:
+            log.warning(
+                "Не могу запомнить игру чата %s: %s",
+                user_id,
+                database.safe_reason(exc),
+            )
+
     def place_watch_json(user_id):
         rows = db.get_place_watchers(user_id)
         items = []
@@ -1353,6 +1385,10 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         except Exception as exc:
             log.warning("Place details failed for %s: %s", place_id, exc)
             place = None
+        # The place the chat looks at is one of its games.
+        viewer_id = resolve_user_id()
+        if viewer_id:
+            remember_my_game(viewer_id, place_id, (place or {}).get("name"))
         try:
             page, next_page = api.get_server_page(
                 place_id, sort_order=order, cursor=page_cursor
@@ -1508,8 +1544,17 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             "recent_status": "no_cookie",
             "has_cookie": bool(getattr(api, "cookie", None)),
             "friends": friends,
+            "mine": [],
             "cached": False,
         }
+        try:
+            payload["mine"] = my_recent_games(user_id)
+        except Exception as exc:
+            log.warning(
+                "Не могу прочитать игры чата %s: %s",
+                user_id,
+                database.safe_reason(exc),
+            )
         if not roblox_id:
             return jsonify(payload)
         cached = my_games_cache.get(int(roblox_id))
@@ -1561,6 +1606,16 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             "ok", "no_cookie", "auth_denied", "empty", "error"
         ):
             payload["recent_status"] = "error"
+        # A first visit fills the game history from the linked account.
+        if not payload["mine"]:
+            for item in payload["recent"][:5]:
+                remember_my_game(
+                    user_id,
+                    item.get("place_id"),
+                    item.get("name"),
+                    item.get("universe_id"),
+                )
+            payload["mine"] = my_recent_games(user_id)
         return jsonify(payload)
 
     @app.post("/api/link")
@@ -1576,6 +1631,14 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         raw = str(body.get("roblox") or body.get("roblox_id") or body.get("name") or "").strip()
         if body.get("remove") or not raw:
             db.set_roblox_link(user_id, None, None)
+            try:
+                db.clear_user_games(user_id)
+            except Exception as exc:
+                log.warning(
+                    "Не могу очистить игры чата %s: %s",
+                    user_id,
+                    database.safe_reason(exc),
+                )
             return jsonify(settings_json(user_id))
         try:
             user = api.resolve_user(raw)
@@ -1587,6 +1650,15 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         db.set_roblox_link(
             user_id, user["id"], user.get("displayName") or user.get("name")
         )
+        # Another account means another game history.
+        try:
+            db.clear_user_games(user_id)
+        except Exception as exc:
+            log.warning(
+                "Не могу очистить игры чата %s: %s",
+                user_id,
+                database.safe_reason(exc),
+            )
         return jsonify(settings_json(user_id))
 
     @app.get("/api/updates")

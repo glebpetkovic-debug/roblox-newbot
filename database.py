@@ -130,6 +130,7 @@ TABLES = (
     "place_watchers",
     "place_snapshots",
     "place_events",
+    "user_games",
 )
 
 SCHEMA = """
@@ -236,6 +237,15 @@ CREATE TABLE IF NOT EXISTS place_events (
     details    TEXT,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS user_games (
+    user_id     INTEGER NOT NULL,
+    place_id    INTEGER NOT NULL,
+    universe_id INTEGER,
+    name        TEXT,
+    seen_at     TEXT,
+    PRIMARY KEY (user_id, place_id)
+);
 """
 
 # PostgreSQL needs a real sequence for the auto number column.
@@ -288,6 +298,9 @@ BIGINT_COLUMNS = (
     ("place_snapshots", "universe_id"),
     ("place_events", "user_id"),
     ("place_events", "place_id"),
+    ("user_games", "user_id"),
+    ("user_games", "place_id"),
+    ("user_games", "universe_id"),
 )
 
 # Columns added after the first release. Old databases get them here.
@@ -1113,6 +1126,59 @@ class TrackerDB:
                 "name = COALESCE(excluded.name, known_games.name), "
                 "updated_at = excluded.updated_at",
                 (int(place_id), name, now_iso()),
+            )
+
+    # ---------- games of one chat ----------
+
+    def remember_user_game(self, user_id, place_id, name=None, universe_id=None):
+        """Save one game of this chat. One row per place, freshest on top.
+
+        A place and its universe stand for the same game, so an older row
+        with the same universe id goes away.
+        """
+        if not place_id:
+            return False
+        try:
+            uid = int(user_id)
+            pid = int(place_id)
+            unid = int(universe_id) if universe_id else None
+        except (TypeError, ValueError):
+            return False
+        with self._connect() as con:
+            if unid:
+                con.execute(
+                    "DELETE FROM user_games WHERE user_id = ? "
+                    "AND universe_id = ? AND place_id != ?",
+                    (uid, unid, pid),
+                )
+            con.execute(
+                "INSERT INTO user_games "
+                "(user_id, place_id, universe_id, name, seen_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (user_id, place_id) DO UPDATE SET "
+                "universe_id = COALESCE(excluded.universe_id, user_games.universe_id), "
+                "name = COALESCE(excluded.name, user_games.name), "
+                "seen_at = excluded.seen_at",
+                (uid, pid, unid, name, now_iso()),
+            )
+        return True
+
+    def get_user_games(self, user_id, limit=5):
+        """Last games of this chat, newest first, without duplicates."""
+        limit = max(1, int(limit))
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM user_games WHERE user_id = ? "
+                "ORDER BY seen_at DESC, place_id DESC LIMIT ?",
+                (int(user_id), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_user_games(self, user_id):
+        """Forget the game history of this chat (a new linked account)."""
+        with self._connect() as con:
+            con.execute(
+                "DELETE FROM user_games WHERE user_id = ?", (int(user_id),)
             )
 
     def game_name(self, place_id):
