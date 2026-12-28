@@ -26,6 +26,7 @@
   <main>
     <nav class="tabs" id="tabs">
       <button class="tab active" type="button" data-view="friends" data-i18n="tab_friends">Friends</button>
+      <button class="tab" type="button" data-view="games" data-i18n="tab_games">Games</button>
       <button class="tab" type="button" data-view="stats" data-i18n="tab_activity">Activity</button>
       <button class="tab" type="button" data-view="radar" data-i18n="tab_radar">Radar</button>
       <button class="tab" type="button" data-view="tools" data-i18n="tab_tools">Tools</button>
@@ -59,6 +60,18 @@
       <p id="friends-empty" class="empty hidden" data-i18n="friends_empty">
         No friends yet. Add a friend in the bot.
       </p>
+    </section>
+
+    <section id="games" class="view hidden">
+      <section class="panel">
+        <h3 data-i18n="games_title">Find a game</h3>
+        <p class="muted small" data-i18n="games_desc">Type a genre or a description in Russian or English: horror, gym, simulator, parkour.</p>
+        <div class="form-row">
+          <input id="games-query" class="search" type="search" placeholder="хоррор, паркур, simulator" autocomplete="off" data-i18n-placeholder="games_placeholder" />
+          <button class="chip" id="games-go" type="button" data-i18n="games_go">Find games</button>
+        </div>
+        <div id="games-body"><p class="muted small" data-i18n="games_hint">Enter a genre to find games.</p></div>
+      </section>
     </section>
 
     <section id="detail" class="view hidden">

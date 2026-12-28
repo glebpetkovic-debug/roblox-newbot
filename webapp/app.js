@@ -15,6 +15,7 @@ const I18N = {
   en: {
     subtitle: "Friends and their statuses",
     tab_friends: "Friends",
+    tab_games: "Games",
     tab_activity: "Activity",
     tab_radar: "Radar",
     tab_tools: "Tools",
@@ -54,6 +55,19 @@ const I18N = {
     finder_age: "player counts {age} s old",
     finder_warning: "The server can change, and the player count can be different, before you join.",
     finder_api_error: "Roblox did not give the server list. This is an API error, not an empty game. Try again.",
+    games_title: "Find a game",
+    games_desc: "Type a genre or a description in Russian or English: horror, gym, simulator, parkour.",
+    games_placeholder: "horror, parkour, simulator",
+    games_go: "Find games",
+    games_hint: "Enter a genre to find games.",
+    games_enter: "Enter a genre first.",
+    games_loading: "Looking for games...",
+    games_empty: "No games found. Try another word.",
+    games_api_error: "Roblox did not give the game list. This is an API error. Try again.",
+    games_mapped: "Roblox search: {query}",
+    games_play: "Play",
+    games_find_server: "Find an empty server",
+    subtitle_games: "Find games by genre",
     invite_title: "Invite Card",
     invite_desc: "Make a join link and a ready message to forward.",
     place_or_link: "Place ID or Roblox link",
@@ -257,6 +271,7 @@ const I18N = {
   ru: {
     subtitle: "Друзья и их статусы",
     tab_friends: "Друзья",
+    tab_games: "Игры",
     tab_activity: "Активность",
     tab_radar: "Радар",
     tab_tools: "Инструменты",
@@ -296,6 +311,19 @@ const I18N = {
     finder_age: "данные об игроках: {age} с назад",
     finder_warning: "Состав сервера и число игроков могут измениться до входа.",
     finder_api_error: "Roblox не отдал список серверов. Это ошибка API, а не пустая игра. Повторите попытку.",
+    games_title: "Поиск игр",
+    games_desc: "Введите жанр или описание на русском или английском: хоррор, качалка, симулятор, паркур.",
+    games_placeholder: "хоррор, паркур, симулятор",
+    games_go: "Найти игры",
+    games_hint: "Введите жанр, чтобы найти игры.",
+    games_enter: "Сначала введите жанр.",
+    games_loading: "Ищу игры...",
+    games_empty: "Игры не найдены. Попробуйте другое слово.",
+    games_api_error: "Roblox не отдал список игр. Это ошибка API. Повторите попытку.",
+    games_mapped: "Запрос в Roblox: {query}",
+    games_play: "Играть",
+    games_find_server: "Найти пустой сервер",
+    subtitle_games: "Поиск игр по жанру",
     invite_title: "Карточка приглашения",
     invite_desc: "Создайте ссылку входа и готовое сообщение для пересылки.",
     place_or_link: "ID места или ссылка Roblox",
@@ -675,6 +703,7 @@ const friendsView = el("friends");
 const detailView = el("detail");
 const statsView = el("stats");
 const radarView = el("radar");
+const gamesView = el("games");
 const toolsView = el("tools");
 const adminView = el("admin");
 const friendList = el("friends-list");
@@ -838,6 +867,7 @@ function closeDetail() {
   friendsView.classList.remove("hidden");
   statsView.classList.add("hidden");
   radarView.classList.add("hidden");
+  gamesView.classList.add("hidden");
   toolsView.classList.add("hidden");
   adminView.classList.add("hidden");
   currentView = "friends";
@@ -863,6 +893,7 @@ function switchView(view) {
   friendsView.classList.toggle("hidden", view !== "friends");
   statsView.classList.toggle("hidden", view !== "stats");
   radarView.classList.toggle("hidden", view !== "radar");
+  gamesView.classList.toggle("hidden", view !== "games");
   toolsView.classList.toggle("hidden", view !== "tools");
   adminView.classList.toggle("hidden", view !== "admin");
   setActiveTab(view);
@@ -872,6 +903,10 @@ function switchView(view) {
   } else if (view === "radar") {
     subtitle.textContent = t("subtitle_radar");
     loadRadar();
+  } else if (view === "games") {
+    subtitle.textContent = t("subtitle_games");
+    const input = el("games-query");
+    if (input && input.value.trim()) searchGames();
   } else if (view === "tools") {
     subtitle.textContent = t("subtitle_tools");
     loadPlaceWatch();
@@ -2103,6 +2138,71 @@ el("watch-go").addEventListener("click", () => {
     return;
   }
   savePlaceWatch(place, false);
+});
+
+/* ---------- Games: search by genre or description ---------- */
+
+let gamesToken = 0;
+
+function gameSearchCard(game) {
+  const play = game.web_join_url
+    ? '<a class="btn primary" href="' + escapeHtml(game.web_join_url) +
+      '" target="_blank" rel="noopener">' + t("games_play") + "</a>"
+    : "";
+  return (
+    '<div class="radar-card server-card game-result">' +
+      '<div class="row"><b>' + escapeHtml(game.name || "place " + game.place_id) + "</b>" +
+        '<span class="muted small">' + fmt(game.playing) + " " + t("players") + "</span></div>" +
+      '<div class="muted small">Place ID ' + fmt(game.place_id) + "</div>" +
+      '<div class="actions">' + play +
+        '<button class="btn ghost game-empty" type="button" data-place="' + game.place_id + '">' +
+          t("games_find_server") + "</button>" +
+      "</div>" +
+    "</div>"
+  );
+}
+
+async function searchGames() {
+  const query = (el("games-query").value || "").trim();
+  if (!query) {
+    el("games-body").innerHTML = '<p class="muted small">' + t("games_enter") + "</p>";
+    return;
+  }
+  const token = ++gamesToken;
+  el("games-body").innerHTML = '<p class="muted small">' + t("games_loading") + "</p>";
+  try {
+    const data = await fetchJson(apiUrl("/api/games-search", { q: query }));
+    if (token !== gamesToken) return;
+    const games = asArray(data.games);
+    if (!games.length) {
+      el("games-body").innerHTML = '<p class="muted small">' +
+        (data.list_ok === false ? t("games_api_error") : t("games_empty")) + "</p>";
+      return;
+    }
+    const head = data.query
+      ? '<p class="muted small">' + escapeHtml(t("games_mapped", { query: data.query })) + "</p>"
+      : "";
+    el("games-body").innerHTML = head + games.map(gameSearchCard).join("");
+    el("games-body").querySelectorAll(".game-empty").forEach((button) => {
+      button.addEventListener("click", () => {
+        el("finder-place").value = button.dataset.place;
+        switchView("tools");
+        loadServers();
+      });
+    });
+  } catch (err) {
+    if (token !== gamesToken) return;
+    el("games-body").innerHTML = "";
+    showError(t("games_api_error") + " " + err.message);
+  }
+}
+
+el("games-go").addEventListener("click", searchGames);
+el("games-query").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    searchGames();
+  }
 });
 
 /* ---------- Tools: games of the linked account ---------- */

@@ -40,6 +40,7 @@ from telebot.types import (
 )
 
 import activity
+import config
 import roblox_api
 from database import (
     DEFAULT_INTERVAL,
@@ -80,7 +81,8 @@ def read_bot_token():
 BOT_TOKEN, BOT_TOKEN_SOURCE = read_bot_token()
 DB_PATH = resolve_db_path()
 ENV_INTERVAL = int(os.getenv("DEFAULT_INTERVAL_SECONDS", str(DEFAULT_INTERVAL)))
-ROBLOX_COOKIE = os.getenv("ROBLOX_COOKIE", "").strip()
+# ROBLOX_COOKIE or ROBLOSECURITY; spaces, quotes and the field prefix go.
+ROBLOX_COOKIE = config.load_roblox_cookie()
 
 # Radar: do not repeat the same "same server" notice too often.
 RADAR_COOLDOWN = int(os.getenv("RADAR_COOLDOWN_SECONDS", str(6 * 60 * 60)))

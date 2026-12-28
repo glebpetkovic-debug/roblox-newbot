@@ -18,6 +18,7 @@ It serves the static files from webapp/ and JSON endpoints:
   GET  /api/me               who the signed initData belongs to
   GET  /api/admin            owner only: all chats and their targets
   GET  /api/servers          public server list of a place
+  GET  /api/games-search     Roblox games for a genre or a description
   POST /api/invite           join link and share text
   GET  /api/place-watch      places watched for game updates
   POST /api/place-watch      add or remove a place watcher
@@ -287,6 +288,12 @@ def session_json(item):
 
 def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=None):
     app = Flask(__name__, static_folder=WEBAPP_DIR, static_url_path="/static")
+    # Avatar prices go to PostgreSQL (Neon) too, so a restart keeps them.
+    if hasattr(api, "set_price_store"):
+        try:
+            api.set_price_store(db)
+        except Exception as exc:
+            log.warning("Price store is off: %s", database.safe_reason(exc))
     app.config["JSON_AS_ASCII"] = False
     # Russian text must stay readable in the JSON, not \uXXXX.
     try:
@@ -1443,6 +1450,50 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     and age_seconds > roblox_api.SERVER_CACHE_SECONDS
                 ),
                 "list_ok": fetched_at is not None,
+            }
+        )
+
+    @app.get("/api/games-search")
+    def api_games_search():
+        """Roblox games for a genre or a description in Russian or English."""
+        bad = auth_error()
+        if bad:
+            return bad
+        text = (request.args.get("q") or "").strip()
+        if not text:
+            return jsonify({"error": "q is missing"}), 400
+        try:
+            limit = int(request.args.get("limit") or 12)
+        except (TypeError, ValueError):
+            limit = 12
+        limit = max(1, min(30, limit))
+        try:
+            found = api.search_games(text, limit=limit)
+        except Exception as exc:
+            log.warning("Game search failed for %r: %s", text, database.safe_reason(exc))
+            return jsonify({"error": "Roblox search is not available now"}), 502
+        games = []
+        for game in found.get("games") or []:
+            item = dict(game)
+            item["join_url"] = roblox_api.join_link(item.get("place_id"))
+            item["web_join_url"] = roblox_api.web_join_link(item.get("place_id"))
+            games.append(item)
+        user_id = resolve_user_id()
+        if user_id:
+            for item in games[:limit]:
+                try:
+                    remember_my_game(user_id, item["place_id"], item.get("name"))
+                except Exception as exc:
+                    log.warning("Remember game failed: %s", exc)
+                    break
+        return jsonify(
+            {
+                "query": found.get("query") or "",
+                "input": text,
+                "games": games,
+                "returned": len(games),
+                # False on a Roblox API error, so "nothing found" stays clear.
+                "list_ok": bool(found.get("ok")),
             }
         )
 

@@ -131,6 +131,7 @@ TABLES = (
     "place_snapshots",
     "place_events",
     "user_games",
+    "asset_prices",
 )
 
 SCHEMA = """
@@ -245,6 +246,13 @@ CREATE TABLE IF NOT EXISTS user_games (
     name        TEXT,
     seen_at     TEXT,
     PRIMARY KEY (user_id, place_id)
+);
+
+CREATE TABLE IF NOT EXISTS asset_prices (
+    asset_id   INTEGER PRIMARY KEY,
+    price      INTEGER,
+    status     TEXT    NOT NULL,
+    checked_at INTEGER NOT NULL
 );
 """
 
@@ -1180,6 +1188,72 @@ class TrackerDB:
             con.execute(
                 "DELETE FROM user_games WHERE user_id = ?", (int(user_id),)
             )
+
+    # ---------- avatar item prices ----------
+
+    def get_asset_prices(self, asset_ids):
+        """{asset_id: (price, status, checked_at)} from the price store.
+
+        A database miss is a normal answer: the caller asks Roblox and
+        writes the price back.
+        """
+        ids = []
+        for raw in asset_ids or []:
+            try:
+                ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        with self._connect() as con:
+            rows = con.execute(
+                f"SELECT asset_id, price, status, checked_at "
+                f"FROM asset_prices WHERE asset_id IN ({marks})",
+                tuple(ids),
+            ).fetchall()
+        result = {}
+        for row in rows:
+            try:
+                result[int(row["asset_id"])] = (
+                    row["price"],
+                    row["status"],
+                    int(row["checked_at"] or 0),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        return result
+
+    def save_asset_prices(self, rows):
+        """Write (asset_id, price, status, checked_at) rows. None beats a guess."""
+        clean = []
+        for row in rows or []:
+            try:
+                asset_id, price, status, checked_at = row
+                clean.append(
+                    (
+                        int(asset_id),
+                        None if price is None else int(price),
+                        str(status),
+                        int(checked_at),
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        if not clean:
+            return 0
+        with self._connect() as con:
+            for asset_id, price, status, checked_at in clean:
+                con.execute(
+                    "INSERT INTO asset_prices "
+                    "(asset_id, price, status, checked_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (asset_id) DO UPDATE SET "
+                    "price = excluded.price, "
+                    "status = excluded.status, "
+                    "checked_at = excluded.checked_at",
+                    (asset_id, price, status, checked_at),
+                )
+        return len(clean)
 
     def game_name(self, place_id):
         if not place_id:

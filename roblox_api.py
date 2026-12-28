@@ -11,11 +11,14 @@ presence is not an error: it becomes the status "hidden".
 
 import json
 import logging
+import sys
 import threading
 import time
 import uuid
 
 import requests
+
+import config
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +32,48 @@ BADGES_URL = "https://badges.roblox.com"
 ECONOMY_URL = "https://economy.roblox.com"
 CATALOG_URL = "https://catalog.roblox.com"
 CSRF_URL = "https://auth.roblox.com/v2/logout"
+# Omni-search: one call for games, users and groups. Only Game rows are kept.
+SEARCH_URL = "https://apis.roblox.com/search-api/omni-search"
+
+# A free-text genre in Russian or English becomes a Roblox search query:
+# ((words to look for), the search query). The first group wins.
+GENRE_QUERIES = (
+    (("побег из тюрьмы", "prison"), "prison"),
+    (("блокс фрут", "blox fruits"), "blox fruits"),
+    (("адопт", "adopt me"), "adopt me"),
+    (("хоррор", "ужас", "страшил", "horror", "scary"), "horror"),
+    (("качалка", "тренаж", "gym", "workout", "strength"), "gym simulator"),
+    (("симулятор", "симул", "simulator"), "simulator"),
+    (("паркур", "parkour"), "parkour"),
+    (("обби", "полоса препятств", "obbi", "obby"), "obby"),
+    (("стрелял", "тир", "shooter", "fps", "gun"), "shooter"),
+    (("выжив", "survival", "survive"), "survival"),
+    (("гонк", "racing", "race"), "racing"),
+    (("ролев", "рп", "roleplay"), "roleplay"),
+    (("башн", "tower"), "tower"),
+    (("побег", "escape"), "escape"),
+    (("тайкун", "tycoon", "бизнес"), "tycoon"),
+    (("кликер", "clicker"), "clicker"),
+    (("питомц", "pet", "пэт"), "pets"),
+    (("ферм", "farm"), "farm"),
+    (("зомб", "zombie"), "zombie"),
+    (("аниме", "anime"), "anime"),
+    (("драк", "битв", "fighting", "battle"), "battle"),
+    (("майнкрафт", "minecraft"), "minecraft"),
+    (("город", "city"), "city"),
+)
+
+
+def map_game_query(text):
+    """A Roblox search query for a free-text genre in Russian or English."""
+    raw = " ".join(str(text or "").lower().split())
+    if not raw:
+        return ""
+    for words, query in GENRE_QUERIES:
+        for word in words:
+            if word in raw:
+                return query
+    return raw[:80]
 
 PROFILE_URL = "https://www.roblox.com/users/{}/profile"
 GAME_URL = "https://www.roblox.com/games/{}"
@@ -243,14 +288,19 @@ class RobloxAPI:
         self.timeout = timeout
         self.retries = max(1, int(retries))
         self.sleep = sleep
-        # Roblox wants a login cookie for the presence endpoint.
-        self.cookie = (cookie or "").strip() or None
+        # Roblox wants a login cookie for the presence endpoint. One value
+        # can carry the field name, quotes or spaces; strip them all.
+        self.cookie = config.clean_cookie(cookie) or None
         self._csrf_token = None
+        self.last_status = None
+        self._cookie_logged = False
         self._asset_cache = {}
         self._price_status = {}
         # {asset_id: (price, status, timestamp)} - avoids repeat price calls.
         self._price_cache = {}
         self._price_now = time.time
+        # Optional database (TrackerDB) for prices that outlive a restart.
+        self.price_store = None
         # {(kind, ...): (expires_at, value)} for the frequent read calls.
         self._ttl_cache = {}
         self._ttl_lock = threading.Lock()
@@ -297,9 +347,17 @@ class RobloxAPI:
 
     # ---------- transport ----------
 
+    def set_price_store(self, store):
+        """Use a database for asset prices, so a restart keeps them."""
+        self.price_store = store
+
     def _request(self, method, url, **kwargs):
         last_error = "unknown error"
-        for attempt in range(self.retries):
+        csrf_retried = False
+        attempt = 0
+        budget = self.retries
+        while attempt < budget:
+            attempt += 1
             try:
                 resp = self.session.request(
                     method, url, timeout=self.timeout, **kwargs
@@ -307,9 +365,10 @@ class RobloxAPI:
             except requests.RequestException as exc:
                 last_error = f"network error: {exc}"
                 log.warning("Request failed: %s", last_error)
-                self.sleep(min(2 ** attempt, 5))
+                self.sleep(min(2 ** (attempt - 1), 5))
                 continue
 
+            self.last_status = resp.status_code
             token = resp.headers.get("x-csrf-token") or resp.headers.get(
                 "X-CSRF-Token"
             )
@@ -328,9 +387,36 @@ class RobloxAPI:
                     "Roblox %s %s -> HTTP %s", method, path, resp.status_code
                 )
 
+            # A POST (catalog details, presence) may answer 403 with the
+            # matching X-CSRF-Token. Send the same Cookie and User-Agent
+            # again with that token, once.
+            if (
+                resp.status_code == 403
+                and token
+                and not csrf_retried
+                and method.upper() in ("POST", "PUT", "PATCH", "DELETE")
+            ):
+                csrf_retried = True
+                self._csrf_token = token
+                retry_headers = dict(kwargs.get("headers") or {})
+                retry_headers["X-CSRF-TOKEN"] = token
+                # Same cookie and same user agent as the first try.
+                if self.cookie:
+                    retry_headers.setdefault(
+                        "Cookie", f".ROBLOSECURITY={self.cookie}"
+                    )
+                agent = getattr(self.session, "headers", None) or {}
+                if agent.get("User-Agent"):
+                    retry_headers.setdefault("User-Agent", agent["User-Agent"])
+                kwargs["headers"] = retry_headers
+                # The token retry does not use the normal attempt budget.
+                budget += 1
+                log.info("Roblox 403 with a CSRF token, retrying %s %s", method, path)
+                continue
+
             if resp.status_code == 429:
                 retry_after = resp.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after else min(2 ** attempt, 10)
+                delay = float(retry_after) if retry_after else min(2 ** (attempt - 1), 10)
                 last_error = "rate limited by Roblox"
                 log.warning("Rate limited, retry in %.1fs", delay)
                 self.sleep(min(delay, 15))
@@ -342,7 +428,7 @@ class RobloxAPI:
             if resp.status_code >= 500:
                 last_error = f"Roblox server error {resp.status_code}"
                 log.warning(last_error)
-                self.sleep(min(2 ** attempt, 5))
+                self.sleep(min(2 ** (attempt - 1), 5))
                 continue
 
             if resp.status_code == 401:
@@ -782,6 +868,90 @@ class RobloxAPI:
             "web_join_url": web_join_link(place_id),
         }
 
+    def search_games(self, text, limit=12):
+        """Roblox games for a genre or a description in Russian or English.
+
+        Returns {'games': [{'place_id', 'universe_id', 'name', 'playing'}],
+        'query': mapped query, 'ok': bool}. ok is False when Roblox failed,
+        so the caller can tell an API error from "nothing found".
+        """
+        limit = max(1, min(50, int(limit)))
+        query = map_game_query(text)
+        if not query:
+            return {"games": [], "query": "", "ok": True}
+        key = ("game_search", query, limit)
+        cached = self._cache_get(key)
+        if cached is not None:
+            return json.loads(json.dumps(cached))
+        params = {
+            "searchQuery": query,
+            "pageToken": "",
+            "sessionId": uuid.uuid4().hex,
+            "pageType": "all",
+        }
+        try:
+            data = self._request("GET", SEARCH_URL, params=params)
+        except RobloxAPIError as exc:
+            log.warning("Game search failed for %r: %s", query, exc)
+            return {"games": [], "query": query, "ok": False}
+        universe_ids = []
+        names = {}
+        counts = {}
+        for item in (data or {}).get("searchResults") or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("contentType") or "").lower() != "game":
+                continue
+            universe_id = _as_int(item.get("contentId") or item.get("universeId"))
+            if not universe_id or universe_id in counts:
+                continue
+            counts[universe_id] = _as_int(item.get("playerCount"))
+            names[universe_id] = item.get("name")
+            universe_ids.append(universe_id)
+            if len(universe_ids) >= 50:
+                break
+        if not universe_ids:
+            result = {"games": [], "query": query, "ok": True}
+            self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
+            return result
+        by_universe = {}
+        try:
+            info = self._request(
+                "GET",
+                f"{GAMES_URL}/v1/games",
+                params={
+                    "universeIds": ",".join(str(i) for i in universe_ids[:50])
+                },
+            )
+            for game in (info or {}).get("data") or []:
+                by_universe[_as_int(game.get("id"))] = game
+        except RobloxAPIError as exc:
+            # The search rows already have names; the place id may miss.
+            log.warning("Game search details failed for %r: %s", query, exc)
+        games = []
+        for universe_id in universe_ids:
+            game = by_universe.get(universe_id) or {}
+            place_id = _as_int(game.get("rootPlaceId"))
+            if not place_id:
+                continue
+            games.append(
+                {
+                    "place_id": place_id,
+                    "universe_id": universe_id,
+                    "name": game.get("name") or names.get(universe_id) or f"place {place_id}",
+                    "playing": (
+                        _as_int(game.get("playing"))
+                        if game.get("playing") is not None
+                        else counts.get(universe_id)
+                    ),
+                }
+            )
+            if len(games) >= limit:
+                break
+        result = {"games": games, "query": query, "ok": True}
+        self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
+        return result
+
     def get_game_servers(self, place_id, sort_order="Asc", pages=1, limit=100):
         """Public server list of a place: emptiest (Asc) or fullest (Desc).
 
@@ -845,6 +1015,11 @@ class RobloxAPI:
             return [], None, None
         order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
         params = {"sortOrder": order, "limit": max(1, min(100, int(limit)))}
+        # A search for free servers asks Roblox to skip full ones, and then
+        # keeps only servers with a real free place (not just one slot).
+        find_empty = order == "Asc"
+        if find_empty:
+            params["excludeFullGames"] = "true"
         if cursor:
             params["cursor"] = str(cursor)
         key = ("server_page", place_id, order, str(cursor or ""), params["limit"])
@@ -870,6 +1045,7 @@ class RobloxAPI:
             return [], None, None
         servers = []
         skipped = 0
+        full_skipped = 0
         for server in (data or {}).get("data") or []:
             instance_id = str((server or {}).get("id") or "").strip()
             if not instance_id:
@@ -877,11 +1053,27 @@ class RobloxAPI:
                 # random server, so such a row is not shown.
                 skipped += 1
                 continue
+            playing = _as_int(server.get("playing"))
+            max_players = _as_int(server.get("maxPlayers"))
+            if find_empty:
+                # playing < maxPlayers - 1: at least two free places.
+                if (
+                    playing is None
+                    or not max_players
+                    or playing >= max_players - 1
+                ):
+                    full_skipped += 1
+                    continue
             servers.append(
                 {
                     "id": instance_id,
-                    "playing": _as_int(server.get("playing")),
-                    "max_players": _as_int(server.get("maxPlayers")),
+                    "playing": playing,
+                    "max_players": max_players,
+                    "free_slots": (
+                        max_players - playing
+                        if max_players is not None and playing is not None
+                        else None
+                    ),
                     "ping": _as_int(server.get("ping")),
                     "fps": server.get("fps"),
                     "join_url": join_link(place_id, instance_id),
@@ -893,6 +1085,12 @@ class RobloxAPI:
                 "Server page for %s: %s rows have no job id and are hidden",
                 place_id,
                 skipped,
+            )
+        if full_skipped:
+            log.info(
+                "Server page for %s: %s servers have no free place and are hidden",
+                place_id,
+                full_skipped,
             )
         servers.sort(
             key=lambda item: item["playing"] if item["playing"] is not None else 0,
@@ -986,6 +1184,7 @@ class RobloxAPI:
             try:
                 data = self._request("GET", url)
             except RobloxAPIError as exc:
+                self._log_cookie_check()
                 log.warning("Asset price failed for %s (%s): %s", aid, url, exc)
                 continue
             data = data or {}
@@ -1019,6 +1218,19 @@ class RobloxAPI:
         self._price_cache[aid] = (price, status, self._price_now())
         self._price_status[aid] = status
 
+    def _log_cookie_check(self):
+        """One diagnostic line about the cookie. Never the cookie value."""
+        if self._cookie_logged:
+            return
+        self._cookie_logged = True
+        status = self.last_status if self.last_status is not None else "-"
+        print(
+            "COOKIE_CHECK loaded=%s len=%s status=%s"
+            % (bool(self.cookie), len(self.cookie or ""), status),
+            file=sys.stderr,
+            flush=True,
+        )
+
     def get_asset_prices(self, asset_ids):
         """{asset_id: price in Robux or None}, with a batch catalog call.
 
@@ -1045,7 +1257,32 @@ class RobloxAPI:
                 continue
             prices[aid], self._price_status[aid] = cached
 
+        # The database keeps prices across a restart. Only fresh rows count.
+        if self.price_store is not None and pending:
+            try:
+                stored = self.price_store.get_asset_prices(pending)
+            except Exception as exc:
+                log.warning("Price store read failed: %s", exc)
+                stored = {}
+            cutoff = self._price_now() - PRICE_CACHE_SECONDS
+            for aid, entry in (stored or {}).items():
+                if aid not in pending:
+                    continue
+                try:
+                    price, status, checked_at = entry
+                    checked_at = int(checked_at or 0)
+                except (TypeError, ValueError):
+                    continue
+                if status not in (PRICE_OK, PRICE_FREE, PRICE_OFF_SALE):
+                    continue
+                if checked_at < cutoff:
+                    continue
+                prices[aid] = price
+                self._remember_price(aid, price, status)
+            pending = [aid for aid in pending if aid not in prices]
+
         batch_failed = 0
+        resolved = []
         for start in range(0, len(pending), 100):
             chunk = pending[start:start + 100]
             try:
@@ -1066,11 +1303,13 @@ class RobloxAPI:
                     len(chunk),
                     exc,
                 )
+                self._log_cookie_check()
                 batch_failed += len(chunk)
                 for aid in chunk:
                     prices.setdefault(aid, None)
                     self._price_status[aid] = PRICE_UNKNOWN
                 continue
+            self._log_cookie_check()
             entries = (data or {}).get("data") or []
             if not entries:
                 log.warning(
@@ -1083,6 +1322,8 @@ class RobloxAPI:
                 price, status = _price_from_catalog(entry)
                 prices[aid] = price
                 self._remember_price(aid, price, status)
+                if status != PRICE_UNKNOWN:
+                    resolved.append((aid, price, status))
 
         # A second, cheaper call covers items the catalog did not return.
         for aid in pending:
@@ -1094,6 +1335,7 @@ class RobloxAPI:
                 self._price_status[aid] = status
             else:
                 self._remember_price(aid, price, status)
+                resolved.append((aid, price, status))
 
         for aid in ids:
             prices.setdefault(aid, None)
@@ -1119,6 +1361,20 @@ class RobloxAPI:
                     len(ids),
                     failed[:20],
                 )
+        # Free, off-sale and priced items go to the database, so the next
+        # process start does not ask Roblox again. An unknown price is never
+        # stored: it is an API error, not a fact about the item.
+        if self.price_store is not None and resolved:
+            now = int(self._price_now())
+            try:
+                self.price_store.save_asset_prices(
+                    [
+                        (aid, price, status, now)
+                        for aid, price, status in resolved
+                    ]
+                )
+            except Exception as exc:
+                log.warning("Price store write failed: %s", exc)
         # Keep the cache bounded: old entries are useless after their TTL.
         if len(self._price_cache) > CACHE_MAX_ITEMS:
             cutoff = self._price_now() - PRICE_CACHE_SECONDS
