@@ -51,6 +51,9 @@ const I18N = {
     finder_desc_sort: "Fullest",
     finder_go: "Find servers",
     finder_hint: "Enter a place ID to list servers.",
+    finder_age: "player counts {age} s old",
+    finder_warning: "The server can change, and the player count can be different, before you join.",
+    finder_api_error: "Roblox did not give the server list. This is an API error, not an empty game. Try again.",
     invite_title: "Invite Card",
     invite_desc: "Make a join link and a ready message to forward.",
     place_or_link: "Place ID or Roblox link",
@@ -165,12 +168,13 @@ const I18N = {
     share_passport: "Share Passport",
     avatar_inspector: "Avatar Inspector",
     skin_cost: "Skin cost: {cost} R$ · {items} items",
-    outfit_note: "{count} items are not included in the total: hidden, off-sale or price unknown.",
+    outfit_note: "{count} items are not included in the total: hidden or off-sale.",
+    outfit_error_note: "The price request failed for {count} items. This is a Roblox API error, not a hidden item. Try again later.",
     item_unavailable: "The item list is not available.",
     previous_item: "Previous item",
     next_item: "Next item",
     asset_id: "Asset ID {id}",
-    price_unknown: "price unknown",
+    price_unknown: "price unavailable (Roblox API error)",
     price_free: "Free",
     item_of: "{at} of {total}",
     also_on_server: "Also on this server",
@@ -289,6 +293,9 @@ const I18N = {
     finder_desc_sort: "Полные",
     finder_go: "Найти серверы",
     finder_hint: "Введите ID места, чтобы увидеть серверы.",
+    finder_age: "данные об игроках: {age} с назад",
+    finder_warning: "Состав сервера и число игроков могут измениться до входа.",
+    finder_api_error: "Roblox не отдал список серверов. Это ошибка API, а не пустая игра. Повторите попытку.",
     invite_title: "Карточка приглашения",
     invite_desc: "Создайте ссылку входа и готовое сообщение для пересылки.",
     place_or_link: "ID места или ссылка Roblox",
@@ -403,12 +410,13 @@ const I18N = {
     share_passport: "Поделиться паспортом",
     avatar_inspector: "Разбор аватара",
     skin_cost: "Цена образа: {cost} R$ · предметов: {items}",
-    outfit_note: "{count} предметов не входят в сумму: скрытые, не в продаже или цена неизвестна.",
+    outfit_note: "{count} предметов не входят в сумму: скрытые или не в продаже.",
+    outfit_error_note: "Запрос цены не удался для {count} предметов. Это ошибка API Roblox, а не скрытый предмет. Повторите позже.",
     item_unavailable: "Список предметов недоступен.",
     previous_item: "Предыдущий предмет",
     next_item: "Следующий предмет",
     asset_id: "ID предмета {id}",
-    price_unknown: "цена неизвестна",
+    price_unknown: "цена недоступна (ошибка API Roblox)",
     price_free: "Бесплатно",
     item_of: "{at} из {total}",
     also_on_server: "Тоже на этом сервере",
@@ -1190,9 +1198,17 @@ function outfitCostText(friend) {
 
 function outfitNote(friend) {
   const unpriced = friend.outfit_unpriced || 0;
-  if (!unpriced) return "";
-  return '<p class="outfit-note">' +
-    escapeHtml(t("outfit_note", { count: fmt(unpriced) })) + "</p>";
+  const errors = friend.skin_unknown || 0;
+  let html = "";
+  if (unpriced) {
+    html += '<p class="outfit-note">' +
+      escapeHtml(t("outfit_note", { count: fmt(unpriced) })) + "</p>";
+  }
+  if (errors) {
+    html += '<p class="outfit-note">' +
+      escapeHtml(t("outfit_error_note", { count: fmt(errors) })) + "</p>";
+  }
+  return html;
 }
 
 function renderFriend(friend) {
@@ -1957,9 +1973,16 @@ async function loadServers(options) {
     finderNext = data.next_cursor || null;
     const servers = Array.isArray(data.servers) ? data.servers : [];
     if (!append) {
+      const meta = [
+        escapeHtml(data.name || "Place " + place),
+        t("servers", { count: fmt(data.returned || servers.length) }),
+      ];
+      if (data.age_seconds != null) {
+        meta.push(t("finder_age", { age: fmt(data.age_seconds) }));
+      }
       el("finder-body").innerHTML =
-        '<p class="muted small">' + escapeHtml(data.name || "Place " + place) +
-        " · " + t("servers", { count: fmt(data.returned || servers.length) }) + "</p>" +
+        '<p class="muted small">' + meta.join(" · ") + "</p>" +
+        '<p class="muted small finder-warning">' + t("finder_warning") + "</p>" +
         '<div id="finder-list"></div>' +
         '<div class="actions"><button class="btn ghost hidden" id="finder-more" type="button">' +
           t("load_more") + "</button></div>";
@@ -1969,7 +1992,10 @@ async function loadServers(options) {
       });
     }
     if (!servers.length && !append) {
-      el("finder-list").innerHTML = '<p class="muted small">' + t("no_servers") + "</p>";
+      el("finder-list").innerHTML =
+        '<p class="muted small">' +
+        (data.list_ok === false ? t("finder_api_error") : t("no_servers")) +
+        "</p>";
       setFinderMore(false, false);
       return;
     }

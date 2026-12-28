@@ -893,6 +893,17 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         skin_cost = int((outfit or {}).get("total") or 0)
         skin_priced = int((outfit or {}).get("priced") or 0)
         skin_unpriced = int((outfit or {}).get("unpriced") or 0)
+        skin_unknown = int((outfit or {}).get("errored") or 0)
+        skin_off_sale = int((outfit or {}).get("off_sale") or 0)
+        if outfit:
+            log.info(
+                "Outfit %s: %s items, priced %s, off-sale %s, price errors %s",
+                roblox_id,
+                len(wearing_items),
+                skin_priced,
+                skin_off_sale,
+                skin_unknown,
+            )
         badges = profile.get("badges") or []
         badges_hint = None
         badges_hint_key = None
@@ -985,6 +996,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "skin_cost": skin_cost,
                 "skin_items": len(wearing_items),
                 "skin_priced": skin_priced,
+                "skin_unknown": skin_unknown,
+                "skin_off_sale": skin_off_sale,
                 "outfit_unpriced": skin_unpriced,
                 "outfit_total": skin_cost,
                 "badges": badges,
@@ -1390,12 +1403,15 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         if viewer_id:
             remember_my_game(viewer_id, place_id, (place or {}).get("name"))
         try:
-            page, next_page = api.get_server_page(
+            page, next_page, fetched_at = api.get_server_page(
                 place_id, sort_order=order, cursor=page_cursor
             )
         except Exception as exc:
             log.warning("Server list failed for %s: %s", place_id, exc)
-            page, next_page = [], None
+            page, next_page, fetched_at = [], None, None
+        age_seconds = None
+        if fetched_at:
+            age_seconds = max(0, int(time.time() - float(fetched_at)))
         chunk = page[offset:offset + limit]
         next_offset = offset + len(chunk)
         next_cursor = None
@@ -1416,6 +1432,17 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "servers": chunk,
                 "returned": len(chunk),
                 "next_cursor": next_cursor,
+                # fetched_at is the time of the Roblox answer, not of this
+                # request. list_ok is False on a Roblox API error, so the
+                # screen can tell "no servers" from "API failed".
+                "fetched_at": int(fetched_at) if fetched_at else None,
+                "age_seconds": age_seconds,
+                "cache_seconds": roblox_api.SERVER_CACHE_SECONDS,
+                "stale": bool(
+                    age_seconds is not None
+                    and age_seconds > roblox_api.SERVER_CACHE_SECONDS
+                ),
+                "list_ok": fetched_at is not None,
             }
         )
 

@@ -88,6 +88,9 @@ PRICE_UNKNOWN = "unknown"
 
 # A looked-up price stays in the local cache for this many seconds.
 PRICE_CACHE_SECONDS = 900
+# A public server page stays in the local cache for this many seconds, so the
+# player counts have a real age for the "can change before you join" warning.
+SERVER_CACHE_SECONDS = 15
 # Short TTL caches: the Mini App opens much faster and hits 429 less often.
 PROFILE_CACHE_SECONDS = 60
 USER_CACHE_SECONDS = 300
@@ -141,7 +144,8 @@ def _price_from_catalog(item):
         price = _as_int(item.get("lowestPrice"))
     if status == "free" or price == 0:
         return 0, PRICE_FREE
-    if status in ("off sale", "offsale"):
+    # Roblox says "Off Sale" for a normal item and "Closed" for some UGC.
+    if status in ("off sale", "offsale", "closed", "no longer available"):
         return None, PRICE_OFF_SALE
     if price:
         return price, PRICE_OK
@@ -312,6 +316,18 @@ class RobloxAPI:
             if token:
                 self._csrf_token = token
 
+            # Log the status of every answer. The path has no query string, so
+            # no cookie or token can reach the log.
+            path = url.split("?", 1)[0]
+            if resp.status_code >= 400:
+                log.warning(
+                    "Roblox %s %s -> HTTP %s", method, path, resp.status_code
+                )
+            else:
+                log.info(
+                    "Roblox %s %s -> HTTP %s", method, path, resp.status_code
+                )
+
             if resp.status_code == 429:
                 retry_after = resp.headers.get("Retry-After")
                 delay = float(retry_after) if retry_after else min(2 ** attempt, 10)
@@ -321,7 +337,7 @@ class RobloxAPI:
                 continue
 
             if resp.status_code == 404:
-                raise RobloxAPIError("not found")
+                raise RobloxAPIError("not found (HTTP 404)")
 
             if resp.status_code >= 500:
                 last_error = f"Roblox server error {resp.status_code}"
@@ -338,7 +354,9 @@ class RobloxAPI:
             try:
                 return resp.json()
             except ValueError:
-                raise RobloxAPIError("Roblox sent a response that is not JSON")
+                raise RobloxAPIError(
+                    f"Roblox sent a response that is not JSON (HTTP {resp.status_code})"
+                )
 
         raise RobloxAPIError(last_error)
 
@@ -813,18 +831,30 @@ class RobloxAPI:
         return servers
 
     def get_server_page(self, place_id, sort_order="Asc", cursor=None, limit=100):
-        """One page of public servers: ([servers], next_page_cursor).
+        """One page of public servers: ([servers], next_page_cursor, fetched_at).
 
         The caller walks the pages itself, so it never asks for the whole
-        list of a big game at once.
+        list of a big game at once. A page stays in the local cache for
+        SERVER_CACHE_SECONDS; fetched_at is the time of the Roblox answer, so
+        the caller can show how old the player counts are. On a Roblox error
+        fetched_at is None and the list is empty, which is not the same as a
+        game with no public servers.
         """
         place_id = _as_int(place_id)
         if not place_id:
-            return [], None
+            return [], None, None
         order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
         params = {"sortOrder": order, "limit": max(1, min(100, int(limit)))}
         if cursor:
             params["cursor"] = str(cursor)
+        key = ("server_page", place_id, order, str(cursor or ""), params["limit"])
+        cached = self._cache_get(key)
+        if isinstance(cached, dict):
+            return (
+                [dict(item) for item in cached.get("servers") or []],
+                cached.get("next"),
+                cached.get("fetched_at"),
+            )
         try:
             data = self._request(
                 "GET",
@@ -832,11 +862,21 @@ class RobloxAPI:
                 params=params,
             )
         except RobloxAPIError as exc:
-            log.warning("Server page failed for %s: %s", place_id, exc)
-            return [], None
+            log.warning(
+                "Server page failed for %s (status is in the log above): %s",
+                place_id,
+                exc,
+            )
+            return [], None, None
         servers = []
+        skipped = 0
         for server in (data or {}).get("data") or []:
-            instance_id = server.get("id")
+            instance_id = str((server or {}).get("id") or "").strip()
+            if not instance_id:
+                # Without a job id the join link would send the player to a
+                # random server, so such a row is not shown.
+                skipped += 1
+                continue
             servers.append(
                 {
                     "id": instance_id,
@@ -848,11 +888,28 @@ class RobloxAPI:
                     "web_join_url": web_join_link(place_id, instance_id),
                 }
             )
+        if skipped:
+            log.warning(
+                "Server page for %s: %s rows have no job id and are hidden",
+                place_id,
+                skipped,
+            )
         servers.sort(
             key=lambda item: item["playing"] if item["playing"] is not None else 0,
             reverse=order == "Desc",
         )
-        return servers, (data or {}).get("nextPageCursor") or None
+        fetched_at = time.time()
+        next_cursor = (data or {}).get("nextPageCursor") or None
+        self._cache_put(
+            key,
+            {
+                "servers": [dict(item) for item in servers],
+                "next": next_cursor,
+                "fetched_at": fetched_at,
+            },
+            SERVER_CACHE_SECONDS,
+        )
+        return servers, next_cursor, fetched_at
 
     def check_cookie(self):
         """True when the cookie is valid, False when Roblox rejects it.
@@ -1040,7 +1097,8 @@ class RobloxAPI:
 
         for aid in ids:
             prices.setdefault(aid, None)
-            self._price_status.setdefault(aid, PRICE_HIDDEN)
+            # A missing answer is an API problem, not proof of a hidden item.
+            self._price_status.setdefault(aid, PRICE_UNKNOWN)
         if ids:
             known = sum(
                 1
@@ -1053,6 +1111,21 @@ class RobloxAPI:
                     len(ids),
                     batch_failed,
                 )
+            failed = [aid for aid in ids if self._price_status.get(aid) == PRICE_UNKNOWN]
+            if failed:
+                log.warning(
+                    "Price request failed for %s of %s items: %s",
+                    len(failed),
+                    len(ids),
+                    failed[:20],
+                )
+        # Keep the cache bounded: old entries are useless after their TTL.
+        if len(self._price_cache) > CACHE_MAX_ITEMS:
+            cutoff = self._price_now() - PRICE_CACHE_SECONDS
+            for stale_key in [
+                key for key, value in self._price_cache.items() if value[2] < cutoff
+            ]:
+                self._price_cache.pop(stale_key, None)
         return prices
 
     def _asset_meta(self, asset_id):
@@ -1105,6 +1178,8 @@ class RobloxAPI:
         total = 0
         priced = 0
         unpriced = 0
+        errored = 0
+        off_sale = 0
         for item in items:
             aid = item["id"]
             price = prices.get(aid)
@@ -1125,12 +1200,18 @@ class RobloxAPI:
             else:
                 # Hidden, off-sale or unknown: the total skips it.
                 unpriced += 1
+                if status == PRICE_UNKNOWN:
+                    errored += 1
+                elif status == PRICE_OFF_SALE:
+                    off_sale += 1
         return {
             "items": items,
             "total": total,
             "count": len(items),
             "priced": priced,
             "unpriced": unpriced,
+            "errored": errored,
+            "off_sale": off_sale,
         }
 
     def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE):
