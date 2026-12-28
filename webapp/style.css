@@ -741,6 +741,43 @@ main { position: relative; z-index: 2; padding: 6px 16px 0; }
   color: var(--muted);
 }
 
+.hidden-items {
+  margin-top: 10px;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+.hidden-items summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.report-input {
+  min-height: 74px;
+  resize: vertical;
+  padding: 10px 12px;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.admin-user {
+  max-width: 46%;
+}
+.audit-row {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.audit-row:first-of-type {
+  border-top: 0;
+}
+.audit-meta {
+  word-break: break-word;
+}
+.report-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: 4px;
+}
+
 .back {
   width: 34px;
   height: 34px;

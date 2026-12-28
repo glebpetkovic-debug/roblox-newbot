@@ -11,6 +11,7 @@ presence is not an error: it becomes the status "hidden".
 
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -34,6 +35,8 @@ CATALOG_URL = "https://catalog.roblox.com"
 CSRF_URL = "https://auth.roblox.com/v2/logout"
 # Omni-search: one call for games, users and groups. Only Game rows are kept.
 SEARCH_URL = "https://apis.roblox.com/search-api/omni-search"
+# Older catalog search. It is the fallback when omni-search gives nothing.
+LEGACY_SEARCH_URL = "https://games.roblox.com/v1/games/list"
 
 # A free-text genre in Russian or English becomes a Roblox search query:
 # ((words to look for), the search query). The first group wins.
@@ -41,11 +44,11 @@ GENRE_QUERIES = (
     (("побег из тюрьмы", "prison"), "prison"),
     (("блокс фрут", "blox fruits"), "blox fruits"),
     (("адопт", "adopt me"), "adopt me"),
-    (("хоррор", "ужас", "страшил", "horror", "scary"), "horror"),
-    (("качалка", "тренаж", "gym", "workout", "strength"), "gym simulator"),
+    (("хоррор", "хороп", "хорр", "ужас", "страшил", "horror", "scary"), "horror scary"),
+    (("качалка", "тренаж", "gym", "workout", "lifting", "strength"), "gym lifting simulator"),
     (("симулятор", "симул", "simulator"), "simulator"),
-    (("паркур", "parkour"), "parkour"),
-    (("обби", "полоса препятств", "obbi", "obby"), "obby"),
+    (("паркур", "parkour", "паркоур"), "obby parkour"),
+    (("обби", "полоса препятств", "obbi", "obby"), "obby parkour"),
     (("стрелял", "тир", "shooter", "fps", "gun"), "shooter"),
     (("выжив", "survival", "survive"), "survival"),
     (("гонк", "racing", "race"), "racing"),
@@ -64,14 +67,53 @@ GENRE_QUERIES = (
 )
 
 
+def _edit_distance(left, right, limit=2):
+    """Small Levenshtein distance, cut at limit to stay cheap."""
+    if left == right:
+        return 0
+    if abs(len(left) - len(right)) > limit:
+        return limit + 1
+    previous = list(range(len(right) + 1))
+    for i, ch in enumerate(left, 1):
+        current = [i]
+        for j, other in enumerate(right, 1):
+            cost = 0 if ch == other else 1
+            current.append(
+                min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+            )
+        if min(current) > limit:
+            return limit + 1
+        previous = current
+    return previous[-1]
+
+
+def _word_hit(raw, tokens, word):
+    """True for a substring or a near spelling, e.g. "хороп" -> "хоррор"."""
+    if not word:
+        return False
+    if word in raw:
+        return True
+    # Short words need an exact hit, or bob would match obby.
+    if len(word) < 4:
+        return False
+    allowed = 1 if len(word) <= 5 else 2
+    for token in tokens:
+        if abs(len(token) - len(word)) > allowed:
+            continue
+        if _edit_distance(token, word, allowed) <= allowed:
+            return True
+    return False
+
+
 def map_game_query(text):
     """A Roblox search query for a free-text genre in Russian or English."""
     raw = " ".join(str(text or "").lower().split())
     if not raw:
         return ""
+    tokens = re.findall(r"[\w\-]+", raw)
     for words, query in GENRE_QUERIES:
         for word in words:
-            if word in raw:
+            if _word_hit(raw, tokens, word):
                 return query
     return raw[:80]
 
@@ -876,42 +918,95 @@ class RobloxAPI:
         so the caller can tell an API error from "nothing found".
         """
         limit = max(1, min(50, int(limit)))
+        raw = " ".join(str(text or "").lower().split())
         query = map_game_query(text)
         if not query:
             return {"games": [], "query": "", "ok": True}
-        key = ("game_search", query, limit)
+        key = ("game_search", raw, limit)
         cached = self._cache_get(key)
         if cached is not None:
             return json.loads(json.dumps(cached))
-        params = {
-            "searchQuery": query,
-            "pageToken": "",
-            "sessionId": uuid.uuid4().hex,
-            "pageType": "all",
-        }
-        try:
-            data = self._request("GET", SEARCH_URL, params=params)
-        except RobloxAPIError as exc:
-            log.warning("Game search failed for %r: %s", query, exc)
-            return {"games": [], "query": query, "ok": False}
+        # The mapped genre first, then the words of the user, so a typo
+        # that misses every genre still reaches the Roblox search.
+        queries = []
+        for candidate in (query, raw[:80]):
+            if candidate and candidate not in queries:
+                queries.append(candidate)
         universe_ids = []
         names = {}
         counts = {}
-        for item in (data or {}).get("searchResults") or []:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("contentType") or "").lower() != "game":
-                continue
-            universe_id = _as_int(item.get("contentId") or item.get("universeId"))
-            if not universe_id or universe_id in counts:
-                continue
-            counts[universe_id] = _as_int(item.get("playerCount"))
-            names[universe_id] = item.get("name")
-            universe_ids.append(universe_id)
-            if len(universe_ids) >= 50:
+        direct = []
+        seen_places = set()
+        source_ok = False
+        for candidate in queries:
+            params = {
+                "searchQuery": candidate,
+                "pageToken": "",
+                "sessionId": uuid.uuid4().hex,
+                "pageType": "all",
+            }
+            try:
+                data = self._request("GET", SEARCH_URL, params=params)
+                source_ok = True
+            except RobloxAPIError as exc:
+                log.warning("Game search failed for %r: %s", candidate, exc)
+                data = {}
+            for item in (data or {}).get("searchResults") or []:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("contentType") or "").lower() != "game":
+                    continue
+                universe_id = _as_int(item.get("contentId") or item.get("universeId"))
+                if not universe_id or universe_id in counts:
+                    continue
+                counts[universe_id] = _as_int(item.get("playerCount"))
+                names[universe_id] = item.get("name")
+                universe_ids.append(universe_id)
+                if len(universe_ids) >= 50:
+                    break
+            if universe_ids:
                 break
+        # Second source: the older catalog search. It gives place ids directly.
         if not universe_ids:
-            result = {"games": [], "query": query, "ok": True}
+            for candidate in queries:
+                try:
+                    data = self._request(
+                        "GET",
+                        LEGACY_SEARCH_URL,
+                        params={
+                            "model.keyword": candidate,
+                            "model.maxRows": max(20, limit),
+                            "model.sortOrder": "Relevance",
+                        },
+                    )
+                    source_ok = True
+                except RobloxAPIError as exc:
+                    log.warning("Catalog game search failed for %r: %s", candidate, exc)
+                    data = {}
+                for row in (data or {}).get("games") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    game = row.get("game") if isinstance(row.get("game"), dict) else row
+                    place_id = _as_int(game.get("placeId") or game.get("place_id"))
+                    if not place_id or place_id in seen_places:
+                        continue
+                    seen_places.add(place_id)
+                    direct.append(
+                        {
+                            "place_id": place_id,
+                            "universe_id": _as_int(game.get("universeId")),
+                            "name": game.get("name") or f"place {place_id}",
+                            "playing": _as_int(
+                                game.get("playerCount") or game.get("playing")
+                            ),
+                        }
+                    )
+                    if len(direct) >= limit:
+                        break
+                if direct:
+                    break
+        if not universe_ids:
+            result = {"games": direct[:limit], "query": query, "ok": source_ok}
             self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
             return result
         by_universe = {}
@@ -932,8 +1027,9 @@ class RobloxAPI:
         for universe_id in universe_ids:
             game = by_universe.get(universe_id) or {}
             place_id = _as_int(game.get("rootPlaceId"))
-            if not place_id:
+            if not place_id or place_id in seen_places:
                 continue
+            seen_places.add(place_id)
             games.append(
                 {
                     "place_id": place_id,
@@ -948,7 +1044,13 @@ class RobloxAPI:
             )
             if len(games) >= limit:
                 break
-        result = {"games": games, "query": query, "ok": True}
+        for item in direct:
+            if len(games) >= limit:
+                break
+            if item["place_id"] in seen_places:
+                continue
+            games.append(item)
+        result = {"games": games, "query": query, "ok": source_ok or bool(games)}
         self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
         return result
 

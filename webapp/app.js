@@ -109,6 +109,21 @@ const I18N = {
     item: "Item",
     price_off_sale: "Off-sale",
     price_hidden: "Hidden",
+    prices_unknown: "Prices are not known yet.",
+    show_hidden: "Show hidden ({count})",
+    report_title: "Complaint book",
+    report_desc: "Describe the problem. The message goes to the bot owner with your ID.",
+    report_placeholder: "What went wrong?",
+    report_send: "Send",
+    report_empty: "Type the problem first.",
+    report_ok: "Complaint sent. Thank you!",
+    report_saved: "Complaint saved. The owner will see it.",
+    report_fail: "Could not send the complaint: ",
+    admin_feed: "Click feed",
+    admin_feed_empty: "No actions yet.",
+    admin_filter_all: "All users",
+    admin_reports: "Complaints",
+    admin_reports_empty: "No complaints yet.",
     place_watch_title: "Place Update Watcher",
     place_watch_desc: "Get a push when the game itself updates, and when a friend joins it.",
     place_watch_go: "Watch place",
@@ -365,6 +380,21 @@ const I18N = {
     item: "Предмет",
     price_off_sale: "Не в продаже",
     price_hidden: "Скрыто",
+    prices_unknown: "Цены пока неизвестны.",
+    show_hidden: "Показать скрытые ({count})",
+    report_title: "Книга жалоб",
+    report_desc: "Опишите проблему. Сообщение уйдёт владельцу бота вместе с вашим ID.",
+    report_placeholder: "Что не работает?",
+    report_send: "Отправить",
+    report_empty: "Сначала опишите проблему.",
+    report_ok: "Жалоба отправлена. Спасибо!",
+    report_saved: "Жалоба сохранена. Владелец её увидит.",
+    report_fail: "Не удалось отправить жалобу: ",
+    admin_feed: "Лента действий",
+    admin_feed_empty: "Действий пока нет.",
+    admin_filter_all: "Все пользователи",
+    admin_reports: "Жалобы",
+    admin_reports_empty: "Жалоб пока нет.",
     place_watch_title: "Наблюдение за обновлениями",
     place_watch_desc: "Уведомление, когда игра обновилась или друг зашёл в неё.",
     place_watch_go: "Следить за местом",
@@ -770,10 +800,67 @@ function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
+// Short cache of GET answers. A tab switch then shows data at once.
+const apiCache = new Map();
+const API_CACHE_TTL = 12000;
+
+function cacheKey(url, method) {
+  return String(method || "GET").toUpperCase() + " " + withSession(url);
+}
+
+function dropCache(prefix) {
+  if (!prefix) {
+    apiCache.clear();
+    return;
+  }
+  for (const key of Array.from(apiCache.keys())) {
+    if (key.includes(prefix)) apiCache.delete(key);
+  }
+}
+
+// One AbortController per view: a new load cancels the old answer.
+const viewSignals = {};
+
+function beginRequest(name) {
+  cancelRequest(name);
+  if (typeof AbortController === "undefined") return null;
+  const controller = new AbortController();
+  viewSignals[name] = controller;
+  return controller.signal;
+}
+
+function cancelRequest(name) {
+  const controller = viewSignals[name];
+  if (!controller) return;
+  try {
+    controller.abort();
+  } catch (err) {
+    // Already done.
+  }
+  delete viewSignals[name];
+}
+
+function cancelAllRequests(keep) {
+  Object.keys(viewSignals).forEach((name) => {
+    if (name !== keep) cancelRequest(name);
+  });
+}
+
+function isAbortError(err) {
+  return !!err && (err.name === "AbortError" || /abort/i.test(err.message || ""));
+}
+
 // Read JSON and give a clear message when the server is down
 // or sends HTML instead of JSON. A request gives up after 20 seconds.
 async function fetchJson(url, options) {
   const settings = options || {};
+  const method = (settings.method || "GET").toUpperCase();
+  const ttl = settings.ttl != null ? settings.ttl : method === "GET" ? API_CACHE_TTL : 0;
+  const key = method === "GET" ? cacheKey(url, method) : "";
+  if (key && ttl && !settings.force) {
+    const saved = apiCache.get(key);
+    if (saved && Date.now() - saved.at < ttl) return saved.data;
+  }
   const timeout = settings.timeout || 20000;
   let timer = null;
   let controller = null;
@@ -838,16 +925,34 @@ async function fetchJson(url, options) {
     throw new Error(((data && data.error) || t("server_error", { code: res.status })) + reason);
   }
   rememberSession();
+  if (key && ttl) {
+    if (apiCache.size > 60) apiCache.clear();
+    apiCache.set(key, { at: Date.now(), data: data });
+  }
   return data;
+}
+
+// Every action of the chat goes into audit_events for the Admin feed.
+function logClick(action, meta) {
+  if (!userId && !initData) return;
+  try {
+    fetchJson("/api/audit", {
+      method: "POST",
+      body: { action: action, meta: meta || {} },
+      ttl: 0,
+    }).catch(() => {});
+  } catch (err) {
+    // A click log never breaks the screen.
+  }
 }
 
 el("retry").addEventListener("click", () => {
   if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
-  else if (currentView === "stats") loadStats();
-  else if (currentView === "radar") loadRadar();
+  else if (currentView === "stats") loadStats({ force: true });
+  else if (currentView === "radar") loadRadar({ force: true });
   else if (currentView === "tools") loadPlaceWatch();
   else if (currentView === "admin") loadAdmin();
-  else loadFriends();
+  else loadFriends({ force: true });
 });
 
 function setActiveTab(name) {
@@ -862,6 +967,7 @@ function openDetail(id) {
 }
 
 function closeDetail() {
+  cancelRequest("detail");
   history.replaceState(null, "", "?" + signedQuery());
   detailView.classList.add("hidden");
   friendsView.classList.remove("hidden");
@@ -887,7 +993,10 @@ el("tabs").addEventListener("click", (event) => {
 
 function switchView(view) {
   clearError();
+  // An answer for the tab we leave must not paint into the new tab.
+  cancelAllRequests(view === "stats" ? "stats" : view);
   currentView = view;
+  logClick("view_" + view, { tab: view });
   backBtn.classList.add("hidden");
   detailView.classList.add("hidden");
   friendsView.classList.toggle("hidden", view !== "friends");
@@ -920,10 +1029,20 @@ function switchView(view) {
 }
 
 el("reload").addEventListener("click", () => {
-  if (detailView.classList.contains("hidden")) loadFriends();
+  if (detailView.classList.contains("hidden")) loadFriends({ force: true });
 });
 
-el("stats-reload").addEventListener("click", () => loadStats());
+el("stats-reload").addEventListener("click", () => loadStats({ force: true }));
+const detailReload = el("detail-reload");
+if (detailReload) {
+  detailReload.addEventListener("click", () => {
+    if (currentId) loadFriend(currentId, { force: true });
+  });
+}
+const radarReload = el("radar-reload");
+if (radarReload) {
+  radarReload.addEventListener("click", () => loadRadar({ force: true }));
+}
 
 el("search").addEventListener("input", (event) => {
   searchText = event.target.value.trim().toLowerCase();
@@ -1083,22 +1202,38 @@ function renderList() {
   });
 }
 
-async function loadFriends() {
-  clearError();
-  friendList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+let lastFriendsJson = "";
+
+async function loadFriends(options) {
+  const silent = !!(options && options.silent);
+  const force = !!(options && options.force);
+  const signal = beginRequest("friends");
+  if (!silent) {
+    clearError();
+    friendList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+  }
   if (!userId) await waitSession(3000);
   if (!userId) {
     friendList.innerHTML = "";
     el("friends-empty").classList.remove("hidden");
-    showError(t("no_user") + " " + sessionHint());
+    if (!silent) showError(t("no_user") + " " + sessionHint());
     return;
   }
 
   try {
-    const data = await fetchJson(apiUrl("/api/friends"));
+    const data = await fetchJson(apiUrl("/api/friends"), {
+      signal: signal,
+      force: force,
+      ttl: 8000,
+    });
+    const serialized = JSON.stringify(data && data.friends);
+    if (silent && serialized === lastFriendsJson) return;
+    lastFriendsJson = serialized;
     allFriends = asArray(data && data.friends);
     renderList();
   } catch (err) {
+    if (isAbortError(err) || signal && signal.aborted) return;
+    if (silent) return;
     friendList.innerHTML = "";
     showError(t("load_list_fail") + err.message);
   }
@@ -1310,11 +1445,22 @@ function renderFriend(friend) {
     );
   }
 
-  const wearing = asArray(friend.wearing).map((item) =>
+  // Only items with a known price, 0 R$ and free items included. The rest
+  // sits under a spoiler, so a hidden price cannot fill the card.
+  const wornItems = asArray(friend.wearing);
+  const knownPrice = (item) =>
+    item.price != null || item.price_status === "free";
+  const itemRow = (item) =>
     '<li><span class="item-dot">👕</span><span>' + escapeHtml(item.name || ("item " + item.id)) +
       ' <b class="price">' + escapeHtml(priceLabel(item)) + "</b>" +
-    "</span></li>"
-  ).join("");
+    "</span></li>";
+  const wearing = wornItems.filter(knownPrice).map(itemRow).join("");
+  const hiddenItems = wornItems.filter((item) => !knownPrice(item));
+  const hiddenBlock = hiddenItems.length
+    ? '<details class="hidden-items"><summary>' +
+        escapeHtml(t("show_hidden", { count: fmt(hiddenItems.length) })) +
+      '</summary><ul class="items">' + hiddenItems.map(itemRow).join("") + "</ul></details>"
+    : "";
 
   const badgeHtml = (friend.badges || []).map((badge) =>
     '<div class="badge-card">' +
@@ -1391,7 +1537,7 @@ function renderFriend(friend) {
       "<h3>" + t("avatar_inspector") + "</h3>" +
       '<div class="outfit-total"><span>' + t("total_outfit") + "</span><b>" + costText + "</b></div>" +
       costNote +
-      (wearing
+      (wornItems.length
         ? '<div class="inspector" id="inspector"></div>'
         : '<p class="muted small">' + t("item_unavailable") + "</p>") +
     "</section>" +
@@ -1431,7 +1577,9 @@ function renderFriend(friend) {
       "<h3>" + t("on_avatar_now") + "</h3>" +
       (wearing
         ? '<ul class="items">' + wearing + "</ul>"
-        : '<p class="muted small">' + t("item_unavailable") + "</p>") +
+        : '<p class="muted small">' +
+            (hiddenItems.length ? t("prices_unknown") : t("item_unavailable")) + "</p>") +
+      hiddenBlock +
     "</section>" +
 
     '<section class="panel">' +
@@ -1515,23 +1663,37 @@ function renderFriend(friend) {
   lastFriend = friend;
 }
 
-async function loadFriend(id) {
+let lastFriendJson = "";
+
+async function loadFriend(id, options) {
+  const silent = !!(options && options.silent);
   clearError();
   friendsView.classList.add("hidden");
   statsView.classList.add("hidden");
   radarView.classList.add("hidden");
+  gamesView.classList.add("hidden");
   toolsView.classList.add("hidden");
   adminView.classList.add("hidden");
   detailView.classList.remove("hidden");
   backBtn.classList.remove("hidden");
   subtitle.textContent = t("subtitle_detail");
-  el("detail-body").innerHTML = '<p class="muted small">' + t("loading_profile") + "</p>";
+  if (!silent) {
+    el("detail-body").innerHTML = '<p class="muted small">' + t("loading_profile") + "</p>";
+  }
 
+  const signal = beginRequest("detail");
   try {
     currentId = id;
-    const data = await fetchJson(apiUrl("/api/friend/" + encodeURIComponent(id)));
+    const data = await fetchJson(apiUrl("/api/friend/" + encodeURIComponent(id)), {
+      signal: signal,
+      ttl: 10000,
+    });
+    const serialized = JSON.stringify(data);
+    if (silent && serialized === lastFriendJson) return;
+    lastFriendJson = serialized;
     renderFriend(data);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted)) return;
     el("detail-body").innerHTML = "";
     showError(t("load_profile_fail") + err.message);
   }
@@ -1717,17 +1879,28 @@ function renderRadar(data) {
   bindShare();
 }
 
-async function loadRadar() {
-  clearError();
-  el("radar-body").innerHTML = '<p class="muted small">' + t("radar_loading") + "</p>";
+async function loadRadar(options) {
+  const silent = !!(options && options.silent);
+  const force = !!(options && options.force);
+  const signal = beginRequest("radar");
+  if (!silent) {
+    clearError();
+    el("radar-body").innerHTML = '<p class="muted small">' + t("radar_loading") + "</p>";
+  }
   if (!userId) {
     el("radar-body").innerHTML = "";
-    showError(t("no_user") + " " + sessionHint());
+    if (!silent) showError(t("no_user") + " " + sessionHint());
     return;
   }
   try {
-    renderRadar(await fetchJson(apiUrl("/api/radar")));
+    const data = await fetchJson(apiUrl("/api/radar"), {
+      signal: signal,
+      force: force,
+      ttl: 10000,
+    });
+    renderRadar(data);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted) || silent) return;
     el("radar-body").innerHTML = "";
     showError(t("radar_fail") + err.message);
   }
@@ -1895,19 +2068,29 @@ function renderStats(data) {
   bindShare();
 }
 
-async function loadStats() {
-  clearError();
-  el("stats-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+async function loadStats(options) {
+  const silent = !!(options && options.silent);
+  const force = !!(options && options.force);
+  const signal = beginRequest("stats");
+  if (!silent) {
+    clearError();
+    el("stats-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+  }
   if (!userId) {
     el("stats-body").innerHTML = "";
-    showError(t("no_user") + " " + sessionHint());
+    if (!silent) showError(t("no_user") + " " + sessionHint());
     return;
   }
   try {
-    statsData = await fetchJson(apiUrl("/api/stats"));
+    statsData = await fetchJson(apiUrl("/api/stats"), {
+      signal: signal,
+      force: force,
+      ttl: 15000,
+    });
     renderStats(statsData);
-    loadUpdates();
+    loadUpdates(signal);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted) || silent) return;
     el("stats-body").innerHTML = "";
     showError(t("load_activity_fail") + err.message);
   }
@@ -2169,9 +2352,17 @@ async function searchGames() {
     return;
   }
   const token = ++gamesToken;
+  // A new search cancels the answer of the old one.
+  cancelRequest("games");
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (controller) viewSignals.games = controller;
+  logClick("games_search", { q: query.slice(0, 80) });
   el("games-body").innerHTML = '<p class="muted small">' + t("games_loading") + "</p>";
   try {
-    const data = await fetchJson(apiUrl("/api/games-search", { q: query }));
+    const data = await fetchJson(
+      apiUrl("/api/games-search", { q: query }),
+      controller ? { signal: controller.signal } : undefined
+    );
     if (token !== gamesToken) return;
     const games = asArray(data.games);
     if (!games.length) {
@@ -2191,7 +2382,7 @@ async function searchGames() {
       });
     });
   } catch (err) {
-    if (token !== gamesToken) return;
+    if (token !== gamesToken || isAbortError(err)) return;
     el("games-body").innerHTML = "";
     showError(t("games_api_error") + " " + err.message);
   }
@@ -2425,10 +2616,10 @@ function renderUpdates(data) {
     "</section>";
 }
 
-async function loadUpdates() {
+async function loadUpdates(signal) {
   if (!userId && !initData) return;
   try {
-    renderUpdates(await fetchJson(apiUrl("/api/updates")));
+    renderUpdates(await fetchJson(apiUrl("/api/updates"), { signal: signal }));
   } catch (err) {
     const box = el("updates-body");
     if (box) box.innerHTML = "";
@@ -2437,6 +2628,85 @@ async function loadUpdates() {
 }
 
 /* ---------- Admin: owner only ---------- */
+
+let adminUserFilter = "";
+
+function metaText(meta) {
+  if (!meta) return "";
+  let value = meta;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch (err) {
+      return value.slice(0, 120);
+    }
+  }
+  if (!value || typeof value !== "object") return String(value).slice(0, 120);
+  return Object.keys(value)
+    .filter((key) => value[key] !== null && value[key] !== "")
+    .slice(0, 4)
+    .map((key) => key + "=" + String(value[key]).slice(0, 40))
+    .join(" · ");
+}
+
+function adminFeedBlock(data) {
+  const names = {};
+  (data.users || []).forEach((user) => {
+    names[String(user.user_id)] = user.username || user.first_name || "";
+  });
+  const rows = (data.events || []).map((event) => {
+    const who = event.username || names[String(event.user_id)] || "ID " + fmt(event.user_id);
+    return (
+      '<div class="audit-row">' +
+        '<div class="row"><b>' + escapeHtml(event.action || "") + "</b>" +
+          '<span class="muted small">' + escapeHtml(event.created_at || "") + "</span></div>" +
+        '<div class="muted small">' + escapeHtml(who) + " · ID " + fmt(event.user_id) + "</div>" +
+        '<div class="muted small audit-meta">' + escapeHtml(metaText(event.meta)) + "</div>" +
+      "</div>"
+    );
+  }).join("");
+  const reports = (data.reports || []).map((report) =>
+    '<div class="audit-row">' +
+      '<div class="row"><b>@' + escapeHtml(report.username || "—") + "</b>" +
+        '<span class="muted small">' + escapeHtml(report.created_at || "") + "</span></div>" +
+      '<div class="muted small">ID ' + fmt(report.user_id) +
+        (report.screen ? " · " + escapeHtml(report.screen) : "") + "</div>" +
+      '<div class="report-text">' + escapeHtml(report.text || "") + "</div>" +
+    "</div>"
+  ).join("");
+  return (
+    '<section class="panel">' +
+      "<h3>" + t("admin_reports") + "</h3>" +
+      (reports || '<p class="muted small">' + t("admin_reports_empty") + "</p>") +
+    "</section>" +
+    '<section class="panel">' +
+      "<h3>" + t("admin_feed") +
+        (adminUserFilter ? " · " + escapeHtml(names[adminUserFilter] || adminUserFilter) : "") +
+      "</h3>" +
+      (rows || '<p class="muted small">' + t("admin_feed_empty") + "</p>") +
+    "</section>"
+  );
+}
+
+function fillAdminUserSelect(data) {
+  const select = el("admin-user");
+  if (!select) return;
+  const current = adminUserFilter;
+  const options = ['<option value="">' + escapeHtml(t("admin_filter_all")) + "</option>"];
+  (data.users || []).forEach((user) => {
+    const label = user.username || user.first_name || "ID " + user.user_id;
+    options.push(
+      '<option value="' + escapeHtml(String(user.user_id)) + '">' +
+        escapeHtml(label + " · " + user.user_id) + "</option>"
+    );
+  });
+  select.innerHTML = options.join("");
+  select.value = current;
+  if (select.value !== current) {
+    select.value = "";
+    adminUserFilter = "";
+  }
+}
 
 function renderAdmin(data) {
   lastAdmin = data;
@@ -2474,14 +2744,20 @@ function renderAdmin(data) {
       "</section>"
     );
   }).join("");
+  fillAdminUserSelect(data);
   el("admin-body").innerHTML =
-    summary + (cards || '<p class="muted small">' + t("no_users") + "</p>");
+    summary +
+    adminFeedBlock(data) +
+    (cards || '<p class="muted small">' + t("no_users") + "</p>");
 }
 
 async function loadAdmin() {
   el("admin-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+  const extra = adminUserFilter ? { user: adminUserFilter } : undefined;
   try {
-    renderAdmin(await fetchJson(apiUrl("/api/admin")));
+    renderAdmin(
+      await fetchJson(apiUrl("/api/admin", extra), { force: true, ttl: 0 })
+    );
   } catch (err) {
     el("admin-body").innerHTML = "";
     showError(t("admin_fail") + err.message);
@@ -2489,6 +2765,13 @@ async function loadAdmin() {
 }
 
 el("admin-reload").addEventListener("click", loadAdmin);
+const adminUserSelect = el("admin-user");
+if (adminUserSelect) {
+  adminUserSelect.addEventListener("change", () => {
+    adminUserFilter = adminUserSelect.value || "";
+    loadAdmin();
+  });
+}
 
 async function loadMe() {
   try {
@@ -2498,6 +2781,62 @@ async function loadMe() {
     // The Admin tab stays hidden.
   }
 }
+
+/* ---------- Complaint book ---------- */
+
+async function sendReport() {
+  const box = el("report-body");
+  const text = (el("report-text").value || "").trim();
+  if (!text) {
+    showError(t("report_empty"));
+    return;
+  }
+  const button = el("report-go");
+  button.disabled = true;
+  try {
+    const data = await fetchJson("/api/report", {
+      method: "POST",
+      ttl: 0,
+      body: {
+        text: text,
+        screen: currentView,
+        page: location.pathname,
+      },
+    });
+    el("report-text").value = "";
+    box.textContent = data.forwarded ? t("report_ok") : t("report_saved");
+  } catch (err) {
+    box.textContent = "";
+    showError(t("report_fail") + err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+if (el("report-go")) el("report-go").addEventListener("click", sendReport);
+
+/* ---------- soft auto refresh of the open tab ---------- */
+
+const AUTO_REFRESH_MS = 25000;
+let autoRefreshTimer = null;
+
+function autoRefresh() {
+  if (document.visibilityState && document.visibilityState !== "visible") return;
+  if (!userId) return;
+  if (!detailView.classList.contains("hidden")) {
+    if (currentId) loadFriend(currentId, { silent: true });
+    return;
+  }
+  if (currentView === "friends") loadFriends({ silent: true });
+  else if (currentView === "stats") loadStats({ silent: true });
+  else if (currentView === "radar") loadRadar({ silent: true });
+}
+
+if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+autoRefreshTimer = setInterval(autoRefresh, AUTO_REFRESH_MS);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") autoRefresh();
+});
 
 /* ---------- language switch ---------- */
 

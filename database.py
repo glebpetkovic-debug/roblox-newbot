@@ -132,6 +132,8 @@ TABLES = (
     "place_events",
     "user_games",
     "asset_prices",
+    "audit_events",
+    "reports",
 )
 
 SCHEMA = """
@@ -254,6 +256,25 @@ CREATE TABLE IF NOT EXISTS asset_prices (
     status     TEXT    NOT NULL,
     checked_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    username   TEXT,
+    action     TEXT    NOT NULL,
+    meta       TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    username   TEXT,
+    text       TEXT    NOT NULL,
+    screen     TEXT,
+    page       TEXT,
+    created_at TEXT
+);
 """
 
 # PostgreSQL needs a real sequence for the auto number column.
@@ -309,6 +330,8 @@ BIGINT_COLUMNS = (
     ("user_games", "user_id"),
     ("user_games", "place_id"),
     ("user_games", "universe_id"),
+    ("audit_events", "user_id"),
+    ("reports", "user_id"),
 )
 
 # Columns added after the first release. Old databases get them here.
@@ -1555,6 +1578,79 @@ class TrackerDB:
                 "SELECT * FROM place_events WHERE user_id = ? "
                 "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (int(user_id), int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- audit events: clicks and actions ----------
+
+    def log_event(self, user_id, username, action, meta=None):
+        """Write one action of a chat. Never raises: a click must not fail."""
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return False
+        action = str(action or "").strip()[:80]
+        if not action:
+            return False
+        if meta is not None and not isinstance(meta, str):
+            try:
+                meta = json.dumps(meta, ensure_ascii=False)[:2000]
+            except (TypeError, ValueError):
+                meta = None
+        try:
+            with self._connect() as con:
+                con.execute(
+                    "INSERT INTO audit_events "
+                    "(user_id, username, action, meta, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (uid, username, action, meta, now_iso()),
+                )
+            return True
+        except Exception:
+            log.warning("Не могу записать действие %r чата %s", action, uid)
+            return False
+
+    def get_audit_events(self, limit=60, user_id=None):
+        """Newest actions first, all chats or one chat."""
+        limit = max(1, min(300, int(limit)))
+        with self._connect() as con:
+            if user_id is None:
+                rows = con.execute(
+                    "SELECT * FROM audit_events "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM audit_events WHERE user_id = ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (int(user_id), limit),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- complaint book ----------
+
+    def add_report(self, user_id, username, text, screen=None, page=None):
+        """Save one complaint and return its id."""
+        body = str(text or "").strip()
+        if not body:
+            raise DatabaseError("the complaint text is empty")
+        stamp = now_iso()
+        with self._connect() as con:
+            result = con.execute(
+                "INSERT INTO reports "
+                "(user_id, username, text, screen, page, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (int(user_id), username, body[:4000], screen, page, stamp),
+            )
+            new_id = getattr(result, "lastrowid", None)
+        return new_id
+
+    def get_reports(self, limit=50):
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM reports ORDER BY created_at DESC, id DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
             ).fetchall()
         return [dict(row) for row in rows]
 

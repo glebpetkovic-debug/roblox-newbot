@@ -25,6 +25,9 @@ It serves the static files from webapp/ and JSON endpoints:
   POST /api/link             save the own Roblox id or name
   GET  /api/my-games         favorite, created and friend games
   GET  /api/updates          game update events for the Activity feed
+  POST /api/audit            remember a click or an action of this chat
+  POST /api/report           complaint book: save and forward to the owner
+  GET  /bug                  the Mini App page with the complaint form
 
 Auth: every /api/ call needs a valid Telegram initData (HMAC-SHA256 with
 the bot token). The chat id comes only from that signed data. A loose
@@ -43,6 +46,8 @@ import sys
 import threading
 import time
 from urllib.parse import parse_qsl
+
+import requests
 
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
@@ -460,6 +465,43 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         given = request.headers.get("X-Backup-Token", "")
         return hmac.compare_digest(given, backup_token)
 
+    def audit(action, meta=None):
+        """Write one action of this chat into audit_events. Never blocks."""
+        try:
+            user_id = resolve_user_id()
+            if not user_id:
+                return False
+            user = telegram_user() or {}
+            username = user.get("username")
+            if meta is None:
+                meta = {"path": request.path, "method": request.method}
+            if not isinstance(meta, dict):
+                meta = {"value": str(meta)}
+            meta.setdefault("path", request.path)
+            return db.log_event(user_id, username, action, meta)
+        except Exception as exc:  # a click log must never break a call
+            log.warning("Audit write failed: %s", database.safe_reason(exc))
+            return False
+
+    def notify_owner(lines):
+        """Send a short text to the bot owner. Returns True when sent."""
+        if not token or not admin_id:
+            return False
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={
+                    "chat_id": admin_id,
+                    "text": lines[:3900],
+                    "disable_web_page_preview": True,
+                },
+                timeout=8,
+            )
+            return bool(resp.ok)
+        except Exception as exc:
+            log.warning("Owner notice failed: %s", database.safe_reason(exc))
+            return False
+
     def avatars_for(ids):
         """{roblox_id: avatar url}. A failed Roblox call gives empty urls."""
         ids = [int(rid) for rid in ids]
@@ -793,6 +835,10 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 user["name"],
                 user["id"],
                 bool(added),
+            )
+            audit(
+                "friend_add",
+                {"roblox_id": user["id"], "username": user["name"], "added": bool(added)},
             )
             return jsonify({"ok": True, "added": bool(added), "user": user})
         except Exception as exc:
@@ -1325,6 +1371,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         else:
             name = body.get("name") or db.game_name(place_id)
             db.add_watch_game(user_id, place_id, name)
+        audit("watch_game", {"place_id": place_id, "remove": bool(body.get("remove"))})
         return jsonify(settings_json(user_id))
 
     @app.get("/api/me")
@@ -1354,6 +1401,21 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         counts = db.count_targets()
         total_friends = sum(len(user["friends"]) for user in users)
         total_games = sum(len(user["watch_games"]) for user in users)
+        # The feed of clicks. An optional chat id narrows it to one user.
+        feed_user = None
+        raw_user = (request.args.get("user") or "").strip()
+        if raw_user.isdigit():
+            feed_user = int(raw_user)
+        try:
+            events = db.get_audit_events(limit=80, user_id=feed_user)
+        except Exception as exc:
+            log.warning("Admin audit feed failed: %s", database.safe_reason(exc))
+            events = []
+        try:
+            reports = db.get_reports(limit=20)
+        except Exception as exc:
+            log.warning("Admin reports failed: %s", database.safe_reason(exc))
+            reports = []
         return jsonify(
             {
                 "stats": {
@@ -1364,8 +1426,67 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     "place_watchers": counts.get("place_watchers", 0),
                 },
                 "users": users,
+                "events": events,
+                "feed_user": feed_user,
+                "reports": reports,
             }
         )
+
+    @app.post("/api/audit")
+    def api_audit():
+        """A click or a screen of the Mini App, written into audit_events."""
+        bad = auth_error()
+        if bad:
+            return bad
+        body = request.get_json(silent=True) or {}
+        action = str(body.get("action") or "").strip()
+        if not action:
+            return jsonify({"error": "action is missing"}), 400
+        meta = body.get("meta")
+        audit(action[:80], meta if isinstance(meta, dict) else {"value": str(meta or "")})
+        return jsonify({"ok": True})
+
+    @app.post("/api/report")
+    def api_report():
+        """Complaint book: save the text and forward it to the owner."""
+        bad = auth_error()
+        if bad:
+            return bad
+        user_id = resolve_user_id()
+        if not user_id:
+            return jsonify({"error": "user_id is missing"}), 400
+        body = request.get_json(silent=True) or {}
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return jsonify({"error": "text is missing"}), 400
+        if len(text) > 4000:
+            return jsonify({"error": "text is too long"}), 400
+        screen = str(body.get("screen") or "")[:200] or None
+        page = str(body.get("page") or "")[:300] or None
+        user = telegram_user() or {}
+        username = user.get("username")
+        try:
+            report_id = db.add_report(user_id, username, text, screen, page)
+        except Exception as exc:
+            log.warning("Report save failed: %s", database.safe_reason(exc))
+            return jsonify({"error": "the report was not saved"}), 500
+        lines = [
+            "📝 Жалоба из Mini App",
+            f"chat: {user_id}",
+            f"username: @{username}" if username else "username: —",
+            f"screen: {screen or '—'}",
+            f"page: {page or '—'}",
+            "text:",
+            text,
+        ]
+        sent = notify_owner("\n".join(lines))
+        audit("report", {"report_id": report_id, "sent": sent, "screen": screen})
+        return jsonify({"ok": True, "id": report_id, "forwarded": sent})
+
+    @app.get("/bug")
+    def bug_page():
+        """The same Mini App page, opened on the complaint form."""
+        return send_from_directory(WEBAPP_DIR, "index.html")
 
     @app.get("/api/servers")
     def api_servers():
@@ -1378,6 +1499,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             place_id = 0
         if not place_id:
             return jsonify({"error": "place_id is missing"}), 400
+        audit("servers_lookup", {"place_id": place_id, "sort": request.args.get("sort")})
         order = "Desc" if (request.args.get("sort") or "").lower().startswith("desc") else "Asc"
         try:
             limit = int(request.args.get("limit") or 12)
@@ -1462,6 +1584,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         text = (request.args.get("q") or "").strip()
         if not text:
             return jsonify({"error": "q is missing"}), 400
+        audit("games_search", {"q": text[:80]})
         try:
             limit = int(request.args.get("limit") or 12)
         except (TypeError, ValueError):
@@ -1552,6 +1675,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify({"error": "place_id is missing"}), 400
         if body.get("remove"):
             db.remove_place_watcher(user_id, place_id)
+            audit("place_watch", {"place_id": place_id, "remove": True})
             return jsonify(place_watch_json(user_id))
         details = {}
         try:
@@ -1579,6 +1703,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             }
         if snapshot:
             db.save_place_snapshot(place_id, snapshot)
+        audit("place_watch", {"place_id": place_id, "remove": False})
         return jsonify(place_watch_json(user_id))
 
     @app.get("/api/my-games")
@@ -1728,6 +1853,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         db.set_roblox_link(
             user_id, user["id"], user.get("displayName") or user.get("name")
         )
+        audit("link_account", {"roblox_id": user["id"], "username": user.get("name")})
         # Another account means another game history.
         try:
             db.clear_user_games(user_id)

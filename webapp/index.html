@@ -75,12 +75,17 @@
     </section>
 
     <section id="detail" class="view hidden">
+      <div class="toolbar">
+        <span class="muted small" data-i18n="subtitle_detail">Player card</span>
+        <button class="chip" id="detail-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
+      </div>
       <div id="detail-body"></div>
     </section>
 
     <section id="radar" class="view hidden">
       <div class="toolbar">
         <span class="muted small" data-i18n="radar_hint">Friends on the same server</span>
+        <button class="chip" id="radar-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
       </div>
       <div id="radar-body">
         <p class="muted small" data-i18n="radar_loading">Looking for shared servers...</p>
@@ -153,11 +158,24 @@
         <div class="game-chips" id="watch-games"></div>
         <div id="watch-body"><p class="muted small" data-i18n="place_watch_hint">No watched places yet.</p></div>
       </section>
+
+      <section class="panel" id="report-panel">
+        <h3 data-i18n="report_title">Complaint book</h3>
+        <p class="muted small" data-i18n="report_desc">Describe the problem. The message goes to the bot owner with your ID.</p>
+        <div class="form-row">
+          <textarea id="report-text" class="search report-input" rows="3" maxlength="4000" placeholder="What went wrong?" data-i18n-placeholder="report_placeholder"></textarea>
+          <button class="chip" id="report-go" type="button" data-i18n="report_send">Send</button>
+        </div>
+        <div id="report-body" class="muted small"></div>
+      </section>
     </section>
 
     <section id="admin" class="view hidden">
       <div class="toolbar">
         <span class="muted small" data-i18n="admin_scope">Owner panel</span>
+        <select id="admin-user" class="search admin-user" data-i18n-aria="admin_filter_all" aria-label="All users">
+          <option value="" data-i18n="admin_filter_all">All users</option>
+        </select>
         <button class="chip" id="admin-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
       </div>
       <div id="admin-body"><p class="muted small" data-i18n="admin_loading">Loading users...</p></div>

@@ -729,9 +729,21 @@ def check_user(user_id, notify=True):
                     exc_info=True,
                 )
             if notify and old.get("status"):
-                text = build_change_message(friend["username"], old, new, spent)
+                # A restart must not replay an old change. The database
+                # row is then older than a usual check interval.
+                if snapshot_is_fresh(friend):
+                    text = build_change_message(friend["username"], old, new, spent)
                 if text and not notify_allowed(settings, new, watch_ids):
                     text = None
+                # One status change is one message, never two.
+                key = status_key(new)
+                if text and remembered_notice(user_id, friend["roblox_id"]) == key:
+                    text = None
+                if text:
+                    remember_notice(user_id, friend["roblox_id"], key)
+        else:
+            # Same state as before: keep the dedupe mark up to date.
+            remember_notice(user_id, friend["roblox_id"], status_key(new))
         if new.get("status") == "in_game" and new.get("place_id"):
             db.remember_game(new.get("place_id"), new.get("game"))
         try:
@@ -1242,6 +1254,36 @@ def restore_backup(message):
 
 # {user_id: time} of the last 'Roblox gives no status' warning.
 _LAST_NO_DATA = {}
+# {(user_id, roblox_id): last status key we told the chat about}.
+# One transition goes out once, even if two checks overlap.
+_LAST_NOTICE = {}
+# A saved row older than this is a restart, not a live change. The bot
+# then records the new state without a push, so a restart sends no spam.
+SNAPSHOT_FRESH_SECONDS = 15 * 60
+
+
+def snapshot_is_fresh(friend, max_age=SNAPSHOT_FRESH_SECONDS):
+    """True when the stored status of this friend is recent."""
+    stamp = (friend or {}).get("updated_at")
+    if not stamp:
+        return False
+    try:
+        moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return time.time() - moment.timestamp() <= max_age
+    except (TypeError, ValueError):
+        return False
+
+
+def remembered_notice(user_id, roblox_id):
+    return _LAST_NOTICE.get((int(user_id), int(roblox_id)))
+
+
+def remember_notice(user_id, roblox_id, status):
+    if len(_LAST_NOTICE) > 5000:
+        _LAST_NOTICE.clear()
+    _LAST_NOTICE[(int(user_id), int(roblox_id))] = status
 
 
 def checker_loop(stop_event, tick=20):
@@ -1281,6 +1323,39 @@ def send_menu(chat_id, text):
         disable_web_page_preview=True,
         reply_markup=main_menu(chat_id),
     )
+
+
+def handle_bug(message):
+    """Complaint book in the bot: /bug <text>."""
+    raw = (message.text or "").partition(" ")[2].strip()
+    chat_id = message.chat.id
+    if not raw:
+        bot.send_message(
+            chat_id,
+            "Книга жалоб: напишите так — /bug короткий текст проблемы.",
+        )
+        return
+    username = getattr(message.from_user, "username", None)
+    try:
+        report_id = db.add_report(chat_id, username, raw[:4000], "bot:/bug", None)
+    except Exception as exc:
+        log.warning("Жалоба не сохранена: %s", exc)
+        bot.send_message(chat_id, "Не удалось сохранить жалобу. Попробуйте позже.")
+        return
+    if ADMIN_ID:
+        try:
+            bot.send_message(
+                ADMIN_ID,
+                f"📝 Жалоба из бота (id {report_id})\n"
+                f"chat: {chat_id}\n"
+                f"username: @{username or '—'}\n"
+                f"text:\n{html.escape(raw[:3000])}",
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            log.warning("Жалоба не переслана владельцу: %s", exc)
+    bot.send_message(chat_id, "Жалоба сохранена. Спасибо!")
 
 
 def handle_admin(message):
@@ -2066,6 +2141,7 @@ def init_runtime():
 
     bot.register_message_handler(handle_start, commands=["start"])
     bot.register_message_handler(handle_admin, commands=["admin"])
+    bot.register_message_handler(handle_bug, commands=["bug"])
     bot.register_message_handler(handle_help, commands=["help"])
     bot.register_message_handler(handle_text, content_types=["text"])
     bot.register_message_handler(restore_backup, content_types=["document"])
