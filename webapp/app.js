@@ -31,6 +31,7 @@ const I18N = {
     find_added: "Friend added.",
     find_exists: "This player is already in your list.",
     find_fail: "Could not search Roblox: ",
+    find_save_fail: "Could not save the friend: ",
     filter_all: "All",
     filter_online: "Online",
     filter_in_game: "In game",
@@ -263,6 +264,7 @@ const I18N = {
     find_added: "Друг добавлен.",
     find_exists: "Этот игрок уже в вашем списке.",
     find_fail: "Не удалось найти в Roblox: ",
+    find_save_fail: "Не удалось сохранить друга: ",
     filter_all: "Все",
     filter_online: "Онлайн",
     filter_in_game: "В игре",
@@ -738,7 +740,10 @@ async function fetchJson(url, options) {
   }
 
   if (res.status === 401) throw new Error(t("auth_fail") + " " + sessionHint());
-  if (!res.ok) throw new Error(data.error || t("server_error", { code: res.status }));
+  if (!res.ok) {
+    const reason = data.detail ? " (" + data.detail + ")" : "";
+    throw new Error((data.error || t("server_error", { code: res.status })) + reason);
+  }
   rememberSession();
   return data;
 }
@@ -1037,17 +1042,26 @@ function renderFind(data) {
 }
 
 async function addFoundFriend(player) {
+  clearError();
+  const buttons = document.querySelectorAll("#find-body .chip");
+  buttons.forEach((node) => { node.disabled = true; });
   try {
     const data = await fetchJson(apiUrl("/api/friends"), {
       method: "POST",
-      body: { roblox_id: player.id },
+      body: {
+        user_id: userId,
+        roblox_id: String(player.id),
+        roblox: player.name,
+      },
     });
     showNote(data.added ? t("find_added") : t("find_exists"));
     el("find-body").innerHTML = "";
     el("find-name").value = "";
     await loadFriends();
   } catch (err) {
-    showError(t("find_fail") + err.message);
+    // A save failure is not a failed Roblox search.
+    showError(t("find_save_fail") + err.message);
+    buttons.forEach((node) => { node.disabled = false; });
   }
 }
 

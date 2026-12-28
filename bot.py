@@ -43,6 +43,7 @@ import activity
 import roblox_api
 from database import (
     DEFAULT_INTERVAL,
+    DatabaseError,
     PendingStateError,
     TrackerDB,
     resolve_db_path,
@@ -1393,7 +1394,16 @@ def handle_add_input(message):
         )
         return
 
-    added = db.add_friend(message.chat.id, user["id"], user["name"])
+    try:
+        added = db.add_friend(message.chat.id, user["id"], user["name"])
+    except DatabaseError as exc:
+        log.error("Не могу сохранить друга %s: %s", user["id"], exc)
+        send_menu(
+            message.chat.id,
+            "Не могу сохранить друга: база данных не ответила. "
+            "Повторите через минуту.",
+        )
+        return
     db.clear_pending_input(message.chat.id)
     if not added:
         send_menu(

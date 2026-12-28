@@ -43,8 +43,10 @@ import time
 from urllib.parse import parse_qsl
 
 from flask import Flask, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 import activity
+import database
 import roblox_api
 
 log = logging.getLogger("tracker.webapp")
@@ -291,6 +293,24 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     except AttributeError:  # Flask < 2.2
         pass
 
+    @app.errorhandler(Exception)
+    def on_unexpected(exc):
+        """A JSON answer and a full traceback for every uncaught error."""
+        if isinstance(exc, HTTPException) and (exc.code or 500) < 500:
+            return exc
+        database.log_traceback(
+            f"Необработанная ошибка в {request.method} {request.path}", exc
+        )
+        return (
+            jsonify(
+                {
+                    "error": "the server hit an error",
+                    "detail": database.safe_reason(exc),
+                }
+            ),
+            500,
+        )
+
     token = (bot_token or os.getenv("BOT_TOKEN", "")).strip() or None
     admin_id = int(os.getenv("ADMIN_ID", str(ADMIN_ID)) or 0)
     if allow_insecure is None:
@@ -390,7 +410,11 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             raw = body.get("user_id")
         if raw and str(raw).strip().isdigit():
             return int(raw)
-        rows = db.all_friends()
+        try:
+            rows = db.all_friends()
+        except Exception as exc:
+            database.log_traceback("Не могу прочитать список чатов", exc)
+            return None
         return rows[0]["user_id"] if rows else None
 
     def auth_error():
@@ -646,15 +670,41 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         bad = auth_error()
         if bad:
             return bad
-        user_id = resolve_user_id()
+        try:
+            user_id = resolve_user_id()
+        except Exception as exc:
+            database.log_traceback("Add friend: cannot read the chat id", exc)
+            return (
+                jsonify(
+                    {
+                        "error": "the server cannot read the chat id",
+                        "detail": database.safe_reason(exc),
+                    }
+                ),
+                503,
+            )
         if not user_id:
             return jsonify({"error": "user_id is missing"}), 400
-        body = request.get_json(silent=True) or {}
-        raw = str(
-            body.get("roblox") or body.get("roblox_id") or body.get("name") or ""
-        ).strip()
-        if not raw:
-            return jsonify({"error": "roblox is empty"}), 400
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            try:
+                body = json.loads(request.get_data(as_text=True) or "{}")
+            except ValueError:
+                body = {}
+        if not isinstance(body, dict):
+            body = {}
+        raw = (
+            body.get("roblox_id")
+            or body.get("roblox")
+            or body.get("name")
+            or body.get("query")
+            or ""
+        )
+        if isinstance(raw, (dict, list, bool)) or not str(raw).strip():
+            return jsonify({"error": "roblox_id or roblox is required"}), 400
+        raw = str(raw).strip()
+        if len(raw) > 64:
+            return jsonify({"error": "roblox name is too long"}), 400
         try:
             user, _ = api.find_users(raw)
         except roblox_api.RobloxAPIError as exc:
@@ -669,9 +719,30 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify({"error": "exact username not found"}), 404
         try:
             added = db.add_friend(user_id, user["id"], user["name"])
+        except database.DatabaseError as exc:
+            return (
+                jsonify(
+                    {
+                        "error": "the database did not save the player",
+                        # The reason is built by database.py, so it is safe.
+                        "detail": str(exc) or database.safe_reason(exc),
+                    }
+                ),
+                500,
+            )
         except Exception as exc:
-            log.exception("Add friend: cannot save %s for %s", user["id"], user_id)
-            return jsonify({"error": "the database did not save the player"}), 500
+            database.log_traceback(
+                f"Add friend: save of {user['id']} for {user_id} failed", exc
+            )
+            return (
+                jsonify(
+                    {
+                        "error": "the server could not save the player",
+                        "detail": database.safe_reason(exc),
+                    }
+                ),
+                500,
+            )
         log.info(
             "Add friend: chat %s -> %s (ID %s), added=%s",
             user_id,

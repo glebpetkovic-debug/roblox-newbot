@@ -26,9 +26,12 @@ import json
 import logging
 import os
 import queue
+import re
 import sqlite3
+import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("tracker.db")
@@ -38,8 +41,40 @@ DEFAULT_INTERVAL = 300  # seconds
 PENDING_INPUT_TTL = 30 * 60
 
 
-class PendingStateError(RuntimeError):
+class DatabaseError(RuntimeError):
+    """A storage failure with a short reason that is safe to show."""
+
+
+class PendingStateError(DatabaseError):
     """The bot cannot read which input a chat must send next."""
+
+
+# A password inside a connection string never reaches a log or a response.
+_DSN_SECRET = re.compile(r"(://[^:/@\s]+):[^@\s]+@")
+
+
+def safe_reason(exc):
+    """Short one-line reason of a failure, with any DSN password hidden."""
+    text = str(exc or "").strip()
+    if text:
+        text = _DSN_SECRET.sub(r"\1:***@", text)
+        text = text.splitlines()[0][:300]
+    name = type(exc).__name__ if exc is not None else "Error"
+    return f"{name}: {text}" if text else name
+
+
+def log_traceback(prefix, exc=None):
+    """Full traceback to the logger and to stderr, flushed at once."""
+    message = prefix if exc is None else f"{prefix}: {safe_reason(exc)}"
+    log.error(message)
+    print(message, file=sys.stderr, flush=True)
+    if exc is None:
+        traceback.print_exc(file=sys.stderr)
+    else:
+        traceback.print_exception(
+            type(exc), exc, exc.__traceback__, file=sys.stderr
+        )
+    sys.stderr.flush()
 
 
 def pending_input_key(user_id):
@@ -229,6 +264,7 @@ SNAPSHOT_SQL = (
 
 # Columns added after the first release. Old databases get them here.
 MIGRATIONS = (
+    ("friends", "updated_at", "TEXT"),
     ("friends", "last_game_instance_id", "TEXT"),
     ("friends", "last_playing", "INTEGER"),
     ("friends", "last_max_players", "INTEGER"),
@@ -361,7 +397,11 @@ class PostgresBackend:
             try:
                 con = self._pool.get_nowait()
             except queue.Empty:
-                return _PgConn(self._new(), self)
+                try:
+                    return _PgConn(self._new(), self)
+                except Exception as exc:
+                    log_traceback("Не могу подключиться к PostgreSQL", exc)
+                    raise DatabaseError("PostgreSQL is not reachable") from exc
             if getattr(con, "closed", False) or getattr(con, "broken", False):
                 try:
                     con.close()
@@ -610,20 +650,32 @@ class TrackerDB:
     # ---------- friends ----------
 
     def add_friend(self, user_id, roblox_id, username):
-        """Add a player. Return False when the player is already tracked."""
-        with self._connect() as con:
-            row = con.execute(
-                "SELECT 1 FROM friends WHERE user_id = ? AND roblox_id = ?",
-                (int(user_id), int(roblox_id)),
-            ).fetchone()
-            if row:
-                return False
-            con.execute(
-                "INSERT INTO friends (user_id, roblox_id, username, updated_at) "
-                "VALUES (?, ?, ?, ?)",
-                (int(user_id), int(roblox_id), str(username), now_iso()),
-            )
-        return True
+        """Add a player. False when already tracked.
+
+        Two taps at once cannot fail on the primary key: the insert does
+        nothing for a row that is already there. A storage failure raises
+        DatabaseError with the full traceback already printed.
+        """
+        try:
+            uid = int(user_id)
+            rid = int(roblox_id)
+        except (TypeError, ValueError) as exc:
+            raise DatabaseError("user id and Roblox id must be numbers") from exc
+        name = str(username or "").strip() or str(rid)
+        try:
+            with self._connect() as con:
+                result = con.execute(
+                    "INSERT INTO friends (user_id, roblox_id, username, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (user_id, roblox_id) DO NOTHING",
+                    (uid, rid, name, now_iso()),
+                )
+        except DatabaseError:
+            raise
+        except Exception as exc:
+            log_traceback(f"Не могу добавить друга {rid} для чата {uid}", exc)
+            raise DatabaseError(safe_reason(exc)) from exc
+        return bool(getattr(result, "rowcount", 0))
 
     def remove_friend(self, user_id, roblox_id):
         with self._connect() as con:
