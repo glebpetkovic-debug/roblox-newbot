@@ -114,6 +114,7 @@ const I18N = {
     load_list_fail: "Could not load the list: ",
     load_profile_fail: "Could not load the profile: ",
     server_unreachable: "the Mini App server is not reachable. Check that the bot runs.",
+    server_timeout: "the server did not answer in time. Try again.",
     bad_answer: "the server sent a bad answer (code {code}).",
     server_error: "server error {code}",
     loading: "Loading...",
@@ -347,6 +348,7 @@ const I18N = {
     load_list_fail: "Не удалось загрузить список: ",
     load_profile_fail: "Не удалось загрузить профиль: ",
     server_unreachable: "сервер Mini App недоступен. Проверьте, что бот запущен.",
+    server_timeout: "сервер не ответил вовремя. Попробуйте ещё раз.",
     bad_answer: "сервер вернул плохой ответ (код {code}).",
     server_error: "ошибка сервера {code}",
     loading: "Загрузка...",
@@ -706,32 +708,78 @@ function apiHeaders() {
   return headers;
 }
 
+// API data can be a list, an object around a list, or null.
+// Every view uses this before .forEach/.map, so one odd answer cannot
+// break a whole screen.
+function asArray(value) {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === "object") {
+    for (const key of ["data", "items", "groups", "results", "list", "games"]) {
+      if (Array.isArray(value[key])) return value[key];
+    }
+  }
+  return [];
+}
+
+function asObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
 // Read JSON and give a clear message when the server is down
-// or sends HTML instead of JSON.
+// or sends HTML instead of JSON. A request gives up after 20 seconds.
 async function fetchJson(url, options) {
   const settings = options || {};
+  const timeout = settings.timeout || 20000;
+  let timer = null;
+  let controller = null;
+  let signal = settings.signal;
+  if (typeof AbortController !== "undefined") {
+    controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeout);
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+    signal = controller.signal;
+  }
+  const done = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
   let res;
   try {
     res = await fetch(withSession(url), {
       method: settings.method || "GET",
       headers: Object.assign(apiHeaders(), settings.body ? { "Content-Type": "application/json" } : {}),
       body: settings.body ? JSON.stringify(settings.body) : undefined,
-      signal: settings.signal,
+      signal: signal,
     });
   } catch (err) {
-    if (err && err.name === "AbortError") throw err;
+    done();
+    if (settings.signal && settings.signal.aborted) throw err;
+    if (err && err.name === "AbortError") throw new Error(t("server_timeout"));
     throw new Error(t("server_unreachable"));
   }
 
   // Telegram may fill initData a moment after the page load. Try once more.
   if (res.status === 401 && !settings.retried) {
+    done();
     syncSession();
     await new Promise((resolve) => setTimeout(resolve, 600));
     syncSession();
     return fetchJson(url, Object.assign({}, settings, { retried: true }));
   }
 
-  const text = await res.text();
+  let text;
+  try {
+    text = await res.text();
+  } catch (err) {
+    done();
+    if (settings.signal && settings.signal.aborted) throw err;
+    if (err && err.name === "AbortError") throw new Error(t("server_timeout"));
+    throw new Error(t("server_unreachable"));
+  }
+  done();
   let data;
   try {
     data = JSON.parse(text);
@@ -741,8 +789,8 @@ async function fetchJson(url, options) {
 
   if (res.status === 401) throw new Error(t("auth_fail") + " " + sessionHint());
   if (!res.ok) {
-    const reason = data.detail ? " (" + data.detail + ")" : "";
-    throw new Error((data.error || t("server_error", { code: res.status })) + reason);
+    const reason = data && data.detail ? " (" + data.detail + ")" : "";
+    throw new Error(((data && data.error) || t("server_error", { code: res.status })) + reason);
   }
   rememberSession();
   return data;
@@ -871,7 +919,7 @@ function dotClass(status) {
 
 // The badge already shows the status. This line adds game and session time.
 function friendGamesBlock(friend) {
-  const games = friend.games || [];
+  const games = asArray(friend && friend.games);
   const head = "<h3>" + t("friend_games") + "</h3>";
   if (!games.length) {
     return '<section class="panel">' + head +
@@ -997,7 +1045,7 @@ async function loadFriends() {
 
   try {
     const data = await fetchJson(apiUrl("/api/friends"));
-    allFriends = Array.isArray(data.friends) ? data.friends : [];
+    allFriends = asArray(data && data.friends);
     renderList();
   } catch (err) {
     friendList.innerHTML = "";
@@ -1032,7 +1080,7 @@ function renderFind(data) {
     box.appendChild(findRow(data.user));
     return;
   }
-  const candidates = (data && data.candidates) || [];
+  const candidates = asArray(data && data.candidates);
   const note = document.createElement("p");
   note.textContent = candidates.length
     ? t("find_none") + " " + t("find_candidates")
@@ -1203,7 +1251,7 @@ function renderFriend(friend) {
     );
   }
 
-  const wearing = (friend.wearing || []).map((item) =>
+  const wearing = asArray(friend.wearing).map((item) =>
     '<li><span class="item-dot">👕</span><span>' + escapeHtml(item.name || ("item " + item.id)) +
       ' <b class="price">' + escapeHtml(priceLabel(item)) + "</b>" +
     "</span></li>"
@@ -1223,7 +1271,7 @@ function renderFriend(friend) {
     escapeHtml(item.duration) + (item.ongoing ? " · " + t("now") : "") + "</span></li>"
   ).join("");
 
-  const history = (friend.history || []).map((event) => {
+  const history = asArray(friend.history).map((event) => {
     const what = event.status === "in_game" && event.game
       ? t("joined") + " " + escapeHtml(event.game)
       : escapeHtml(statusText(event.status_label));
@@ -1293,7 +1341,7 @@ function renderFriend(friend) {
       ? '<section class="panel">' +
           "<h3>" + t("also_on_server") + "</h3>" +
           '<ul class="items">' +
-            friend.also_on_server.map((row) =>
+            asArray(friend.also_on_server).map((row) =>
               '<li><span class="item-dot">👥</span><span>' +
               escapeHtml(row.username) + " · ID " + fmt(row.roblox_id) + "</span></li>"
             ).join("") +
@@ -1383,7 +1431,7 @@ function renderFriend(friend) {
     });
   });
 
-  if (el("inspector") && (friend.wearing || []).length) {
+  if (el("inspector") && asArray(friend.wearing).length) {
     paintInspector(friend);
   }
 
@@ -1441,7 +1489,7 @@ function inspectorZone(slot) {
 
 // Cards of the worn items sit above the avatar, with a line to each zone.
 function paintInspector(friend) {
-  const items = friend.wearing || [];
+  const items = asArray(friend.wearing);
   const box = el("inspector");
   if (!box || !items.length) return;
   const cards = items.map((item, index) => {
@@ -1589,9 +1637,10 @@ function bindShare() {
 }
 
 function renderRadar(data) {
+  data = asObject(data);
   lastRadar = data;
-  const servers = (data.servers || []).map(radarServer).join("");
-  const games = (data.games || []).map((item) =>
+  const servers = asArray(data.servers).map(radarServer).join("");
+  const games = asArray(data.games).map((item) =>
     '<div class="row"><span>' + escapeHtml(item.game || "Game") +
       "</span><b>" + t("friends_count", { count: fmt(item.count) }) + "</b></div>"
   ).join("");
@@ -1631,7 +1680,7 @@ function heatmapBlock(heat) {
     return '<section class="panel">' + head +
       '<p class="muted small">' + t("no_activity") + "</p></section>";
   }
-  const hours = heat.hours || [];
+  const hours = asArray(heat.hours);
   const max = Math.max.apply(null, hours.concat([1]));
   const cells = hours.map((count, hour) => {
     const label = String(hour).padStart(2, "0") + ":00";
@@ -1652,7 +1701,7 @@ function heatmapBlock(heat) {
 }
 
 function streaksBlock(streaks) {
-  const rows = (streaks || []).map((row) =>
+  const rows = asArray(streaks).map((row) =>
     '<div class="row"><span>' +
       (row.avatar
         ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />'
@@ -1668,8 +1717,8 @@ function streaksBlock(streaks) {
 }
 
 function squadsBlock(squads) {
-  const rows = (squads || []).map((item) => {
-    const friends = (item.friends || [])
+  const rows = asArray(squads).map((item) => {
+    const friends = asArray(item.friends)
       .map((friend) => escapeHtml(friend.username))
       .join(", ");
     const join = item.web_join_url
@@ -1700,7 +1749,7 @@ function squadsBlock(squads) {
 }
 
 function switchesBlock(switches) {
-  const rows = (switches || []).map((row) =>
+  const rows = asArray(switches).map((row) =>
     '<div class="switch-row">' +
       '<div class="row"><span>' +
         (row.avatar
@@ -1708,7 +1757,7 @@ function switchesBlock(switches) {
           : "") +
         escapeHtml(row.username || "") +
       "</span><b>" + t("switches", { count: fmt(row.count) }) + "</b></div>" +
-      '<div class="muted small">' + escapeHtml((row.games || []).join(" → ")) + "</div>" +
+      '<div class="muted small">' + escapeHtml(asArray(row.games).join(" → ")) + "</div>" +
     "</div>"
   ).join("");
   return (
@@ -1719,7 +1768,8 @@ function switchesBlock(switches) {
 }
 
 function renderStats(data) {
-  const top = (data.top_games || []).map((row) => {
+  data = asObject(data);
+  const top = asArray(data.top_games).map((row) => {
     const share = data.total_seconds
       ? Math.max(4, Math.round((row.seconds / data.total_seconds) * 100))
       : 0;
@@ -1735,14 +1785,14 @@ function renderStats(data) {
     );
   }).join("");
 
-  const timeline = (data.timeline || []).map((item) =>
+  const timeline = asArray(data.timeline).map((item) =>
     '<li><time>' + escapeHtml(item.start) + "</time>" +
     '<span class="what"><b>' + escapeHtml(item.username || "Friend") + "</b> · " +
     escapeHtml(item.game || "Game") + " · " + escapeHtml(item.duration) +
     (item.ongoing ? " · " + t("now") : "") + "</span></li>"
   ).join("");
 
-  const active = (data.active_friends || []).map((row) =>
+  const active = asArray(data.active_friends).map((row) =>
     '<div class="row"><span>' +
       (row.avatar ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />' : "") +
       escapeHtml(row.username || "") + "</span><b>" + escapeHtml(row.duration) + "</b></div>"
@@ -1964,7 +2014,7 @@ async function makeInvite() {
 }
 
 function renderPlaceWatch(data) {
-  const places = data.places || [];
+  const places = asArray(asObject(data).places);
   const rows = places.map((item) =>
     '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
     '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
@@ -2045,12 +2095,13 @@ function gameGroup(title, items) {
 }
 
 // The same place can be a favorite, a created game and a recent one.
-function uniqueGames(groups) {
+// Each group may come as a list, as an object around a list, or be missing.
+function uniqueGames(data) {
+  data = asObject(data);
   const seen = new Set();
   const out = {};
-  groups.forEach((key) => {
-    const list = Array.isArray(groups[key]) ? groups[key] : [];
-    out[key] = list.filter((item) => {
+  ["recent", "favorites", "created"].forEach((key) => {
+    out[key] = asArray(data[key]).filter((item) => {
       if (!item || typeof item !== "object") return false;
       const place = String(item.place_id || "");
       if (!place || seen.has(place)) return false;
@@ -2058,6 +2109,15 @@ function uniqueGames(groups) {
       return true;
     });
   });
+  // An older server sends one flat list of games.
+  const flat = asArray(data.games).filter((item) => {
+    if (!item || typeof item !== "object") return false;
+    const place = String(item.place_id || "");
+    if (!place || seen.has(place)) return false;
+    seen.add(place);
+    return true;
+  });
+  if (!out.recent.length && flat.length) out.recent = flat;
   return out;
 }
 
@@ -2093,7 +2153,7 @@ function renderGames(data) {
   data = data && typeof data === "object" ? data : {};
   lastGames = data;
   const mine = uniqueGames(data);
-  const friendGames = Array.isArray(data.friends) ? data.friends : [];
+  const friendGames = asArray(data.friends);
   const groups =
     gameGroup(t("my_games_recent"), mine.recent) +
     gameGroup(t("my_games_favorites"), mine.favorites) +
@@ -2184,10 +2244,11 @@ function updateItem(event) {
 }
 
 function renderUpdates(data) {
+  data = asObject(data);
   lastUpdates = data;
   const box = el("updates-body");
   if (!box) return;
-  const rows = (data.events || []).map(updateItem).join("");
+  const rows = asArray(data.events).map(updateItem).join("");
   box.innerHTML =
     '<section class="panel"><h3>' + t("updates_title") + "</h3>" +
       (rows || '<p class="muted small">' + t("updates_empty") + "</p>") +

@@ -5,7 +5,9 @@ services:
     plan: free
     region: frankfurt
     buildCommand: pip install -r requirements.txt
-    startCommand: python bot.py
+    # One worker: the Telegram polling loop must run once.
+    # The Mini App and /health stay on $PORT (Render uses 10000).
+    startCommand: gunicorn --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT wsgi:app
     healthCheckPath: /health
     autoDeploy: true
     envVars:

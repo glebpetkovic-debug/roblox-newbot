@@ -692,6 +692,19 @@ def check_user(user_id, notify=True):
     )
     place_ids = db.place_watch_ids(user_id)
 
+    # Roblox hides presence from guests. Say once per hour why the
+    # Activity page cannot grow, instead of writing nothing in silence.
+    if statuses and all((item or {}).get("auth_required") for item in statuses.values()):
+        last = _LAST_NO_DATA.get(user_id, 0)
+        if time.time() - last > 3600:
+            _LAST_NO_DATA[user_id] = time.time()
+            log.warning(
+                "Проверка чата %s: Roblox не отдаёт статусы (%s друзей). "
+                "История и активность не растут. Задайте ROBLOX_COOKIE.",
+                user_id,
+                len(friends),
+            )
+
     results = []
     for friend in friends:
         new = statuses.get(friend["roblox_id"])
@@ -701,16 +714,37 @@ def check_user(user_id, notify=True):
         changed = status_key(old) != status_key(new)
         text = None
         if changed:
-            spent = record_change(friend, old, new)
+            # One bad history row must not stop the other friends.
+            try:
+                spent = record_change(friend, old, new)
+            except Exception as exc:
+                spent = None
+                log.error(
+                    "HISTORY ERR: чат %s, игрок %s: %s",
+                    user_id,
+                    friend["roblox_id"],
+                    exc,
+                    exc_info=True,
+                )
             if notify and old.get("status"):
                 text = build_change_message(friend["username"], old, new, spent)
                 if text and not notify_allowed(settings, new, watch_ids):
                     text = None
         if new.get("status") == "in_game" and new.get("place_id"):
             db.remember_game(new.get("place_id"), new.get("game"))
-        db.save_snapshot(
-            user_id, friend["roblox_id"], friend["username"], new
-        )
+        try:
+            db.save_snapshot(
+                user_id, friend["roblox_id"], friend["username"], new
+            )
+        except Exception as exc:
+            log.error(
+                "SNAPSHOT ERR: чат %s, игрок %s: %s",
+                user_id,
+                friend["roblox_id"],
+                exc,
+                exc_info=True,
+            )
+            continue
         try:
             check_avatar(user_id, friend, notify=notify)
         except Exception:
@@ -1204,6 +1238,10 @@ def restore_backup(message):
     )
 
 
+# {user_id: time} of the last 'Roblox gives no status' warning.
+_LAST_NO_DATA = {}
+
+
 def checker_loop(stop_event, tick=20):
     """Фоновый поток: проверяет каждый чат, когда вышел его интервал."""
     last_run = {}
@@ -1218,7 +1256,13 @@ def checker_loop(stop_event, tick=20):
                 interval = max(30, db.get_interval(user_id))
                 if now - last_run.get(user_id, 0) >= interval:
                     last_run[user_id] = now
-                    check_user(user_id, notify=True)
+                    checked = check_user(user_id, notify=True)
+                    log.info(
+                        "Проверка чата %s: статусов получено %s из %s",
+                        user_id,
+                        len(checked or []),
+                        per_user.get(user_id, 0),
+                    )
         except Exception:
             log.exception("Фоновая проверка упала")
         stop_event.wait(tick)
@@ -1955,10 +1999,15 @@ def polling_loop():
             delay = min(delay * 2, 300)
 
 
-def main():
+def init_runtime():
+    """Read the environment, connect the database and build the bot client.
+
+    It starts no server and no worker, so both start modes share it:
+    `python bot.py` and `gunicorn wsgi:app`.
+    """
     global bot, db, api
 
-    startup_line("STARTUP: python bot.py, %s" % process_label())
+    startup_line("STARTUP: runtime init, %s" % process_label())
     if not BOT_TOKEN:
         startup_line(
             "STARTUP FAILED: env var BOT_TOKEN is empty. "
@@ -2019,7 +2068,19 @@ def main():
     bot.register_message_handler(handle_text, content_types=["text"])
     bot.register_message_handler(restore_backup, content_types=["document"])
     bot.register_callback_query_handler(handle_callback, func=lambda call: True)
+    return db, api
 
+
+def start_background_workers():
+    """The checker and the small background loops. Both start modes use it."""
+    start_checker()
+    start_worker(digest_loop, "digest")
+    start_worker(cookie_loop, "roblox-cookie")
+    start_worker(place_watch_loop, "place-watch")
+
+
+def main():
+    init_runtime()
     startup_line(
         "STARTUP: token env var = BOT_TOKEN only, set = %s, length = %s, source = %s, bot id = %s"
         % (bool(BOT_TOKEN), len(BOT_TOKEN), BOT_TOKEN_SOURCE, BOT_TOKEN.split(":")[0])
@@ -2044,10 +2105,7 @@ def main():
             WEBAPP_PORT,
         )
 
-    start_checker()
-    start_worker(digest_loop, "digest")
-    start_worker(cookie_loop, "roblox-cookie")
-    start_worker(place_watch_loop, "place-watch")
+    start_background_workers()
     polling_loop()
 
 

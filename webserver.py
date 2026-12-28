@@ -454,11 +454,24 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         return hmac.compare_digest(given, backup_token)
 
     def avatars_for(ids):
+        """{roblox_id: avatar url}. A failed Roblox call gives empty urls."""
+        ids = [int(rid) for rid in ids]
         missing = [rid for rid in ids if rid not in AVATAR_CACHE]
         if missing:
-            urls = api.get_thumbnails(
-                missing, kind="avatar-headshot", size=roblox_api.THUMBNAIL_SIZE
-            )
+            try:
+                urls = api.get_thumbnails(
+                    missing, kind="avatar-headshot", size=roblox_api.THUMBNAIL_SIZE
+                )
+            except Exception as exc:
+                # 429 or a 5xx from Roblox must not break a whole screen.
+                log.warning(
+                    "Аватары не получены (%s штук): %s",
+                    len(missing),
+                    database.safe_reason(exc),
+                )
+                urls = {}
+            if not isinstance(urls, dict):
+                urls = {}
             for rid in missing:
                 AVATAR_CACHE[rid] = urls.get(rid)
             while len(AVATAR_CACHE) > CACHE_SIZE:
@@ -1024,7 +1037,21 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         events = db.get_events_since(ids, hours=24) if ids else {}
         summary = activity.summarize_day(events, tz_offset=tz)
         long_events = db.get_events_since(ids, hours=24 * 14) if ids else {}
-        avatars = avatars_for(ids) if ids else {}
+        try:
+            avatars = avatars_for(ids) if ids else {}
+        except Exception as exc:
+            log.warning("Аватары для статистики не получены: %s", exc)
+            avatars = {}
+        history_events = sum(len(items or []) for items in events.values())
+        if ids and history_events == 0:
+            # With no events the Activity page can only show zeros.
+            log.warning(
+                "Активность: за 24 часа нет событий для чата %s "
+                "(%s друзей). Проверьте, что фоновый поток checker пишет "
+                "status_history и что ROBLOX_COOKIE задан.",
+                user_id,
+                len(ids),
+            )
 
         games = [
             {
@@ -1113,22 +1140,26 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
 
         # Squads come from the live status, so the page can show one
         # shared server in Activity too.
-        _, live = live_friends(user_id)
         squads = []
-        for group in activity.shared_servers(live)["servers"]:
-            item = dict(group)
-            item["web_join_url"] = roblox_api.web_join_link(
-                group["place_id"], group["game_instance_id"]
-            )
-            item["slot_hint"] = server_slot_hint(
-                group.get("playing"), group.get("max_players")
-            )
-            item["share_text"] = share_text(
-                ", ".join(friend["username"] for friend in group["friends"]),
-                group["game"],
-                item["web_join_url"],
-            )
-            squads.append(item)
+        try:
+            _, live = live_friends(user_id)
+            for group in activity.shared_servers(live)["servers"]:
+                item = dict(group)
+                item["web_join_url"] = roblox_api.web_join_link(
+                    group["place_id"], group["game_instance_id"]
+                )
+                item["slot_hint"] = server_slot_hint(
+                    group.get("playing"), group.get("max_players")
+                )
+                item["share_text"] = share_text(
+                    ", ".join(friend["username"] for friend in group["friends"]),
+                    group["game"],
+                    item["web_join_url"],
+                )
+                squads.append(item)
+        except Exception as exc:
+            # Live status is a bonus here. History must still be shown.
+            log.warning("Отряды не получены для чата %s: %s", user_id, exc)
 
         invite_game = games[0] if games else None
         invite_text = (
@@ -1149,6 +1180,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 "friends_total": len(rows),
                 "friends_active": len(active),
                 "sessions_count": len(summary["sessions"]),
+                "history_events": history_events,
                 "top_games": games,
                 "timeline": timeline,
                 "active_friends": active,
