@@ -487,6 +487,10 @@ def notify_text(user_id):
         )
     else:
         lines.append("Дайджест: выключен (команда /digest работает всегда).")
+    lines.append(
+        "Одежда, жесты и анимации: "
+        + ("включены." if settings.get("avatar_alerts", True) else "выключены.")
+    )
 
     games = db.get_watch_games(user_id)
     lines.append("")
@@ -527,6 +531,13 @@ def notify_keyboard(user_id):
             "📅 Дайджест: вкл" if db.get_notify_settings(user_id).get("digest_enabled") else "📅 Дайджест: выкл",
             callback_data="notif:digest",
         ),
+    )
+    avatar_on = settings.get("avatar_alerts", True)
+    keyboard.add(
+        InlineKeyboardButton(
+            "👕 Одежда и жесты: вкл" if avatar_on else "👕 Одежда и жесты: выкл",
+            callback_data="notif:avatar",
+        )
     )
     for row in db.get_watch_games(user_id)[:10]:
         name = row.get("name") or f"place {row['place_id']}"
@@ -763,7 +774,8 @@ def check_user(user_id, notify=True):
             )
             continue
         try:
-            check_avatar(user_id, friend, notify=notify)
+            if settings.get("avatar_alerts", True):
+                check_avatar(user_id, friend, notify=notify)
         except Exception:
             log.exception("Не удалось проверить аватар %s", friend["roblox_id"])
         if text and bot:
@@ -972,8 +984,13 @@ def place_watch_loop(stop_event, tick=PLACE_CHECK_SECONDS):
             db.record_worker_tick("places", database.safe_reason(exc))
 
 
-def check_avatar(user_id, friend, notify=True):
-    """Save the current look. Send a notice with a photo when it changed."""
+def check_avatar(user_id, friend, notify=True, allow=True):
+    """Save the current look. Send a notice with a photo when it changed.
+
+    A chat that turned look alerts off keeps no new look and gets no push.
+    """
+    if not allow:
+        return None
     roblox_id = friend["roblox_id"]
     ids = api.get_wearing_ids(roblox_id)
     if ids is None:
@@ -1839,6 +1856,16 @@ def handle_callback(call):
         elif value == "tz":
             bot.answer_callback_query(call.id, "Укажите часовой пояс.")
             ask_timezone(call.message)
+        elif value == "avatar":
+            current = db.get_notify_settings(chat_id).get("avatar_alerts", True)
+            state = db.set_avatar_alerts(chat_id, enabled=not current)
+            bot.answer_callback_query(
+                call.id,
+                "Уведомления об одежде и жестах включены."
+                if state["enabled"]
+                else "Уведомления об одежде и жестах выключены.",
+            )
+            show_notify(chat_id)
         elif value == "digest":
             current = db.get_notify_settings(chat_id)["digest_enabled"]
             state = db.set_digest(chat_id, enabled=not current)

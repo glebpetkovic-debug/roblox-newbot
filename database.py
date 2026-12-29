@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS user_settings (
     tz_offset     INTEGER NOT NULL DEFAULT 3,
     digest_enabled INTEGER NOT NULL DEFAULT 0,
     digest_hour   INTEGER NOT NULL DEFAULT 20,
+    avatar_alerts INTEGER NOT NULL DEFAULT 1,
     roblox_user_id INTEGER,
     roblox_name   TEXT
 );
@@ -245,6 +246,7 @@ CREATE TABLE IF NOT EXISTS place_events (
 CREATE TABLE IF NOT EXISTS user_games (
     user_id     INTEGER NOT NULL,
     place_id    INTEGER NOT NULL,
+    roblox_id   INTEGER,
     universe_id INTEGER,
     name        TEXT,
     seen_at     TEXT,
@@ -338,6 +340,7 @@ BIGINT_COLUMNS = (
     ("place_events", "place_id"),
     ("user_games", "user_id"),
     ("user_games", "place_id"),
+    ("user_games", "roblox_id"),
     ("user_games", "universe_id"),
     ("audit_events", "user_id"),
     ("reports", "user_id"),
@@ -354,6 +357,8 @@ MIGRATIONS = (
     ("user_settings", "digest_hour", "INTEGER NOT NULL DEFAULT 20"),
     ("user_settings", "roblox_user_id", "INTEGER"),
     ("user_settings", "roblox_name", "TEXT"),
+    ("user_settings", "avatar_alerts", "INTEGER NOT NULL DEFAULT 1"),
+    ("user_games", "roblox_id", "INTEGER"),
 )
 
 
@@ -1043,6 +1048,7 @@ class TrackerDB:
                 "tz_offset": 3,
                 "digest_enabled": False,
                 "digest_hour": 20,
+                "avatar_alerts": True,
                 "roblox_user_id": None,
                 "roblox_name": None,
             }
@@ -1054,6 +1060,7 @@ class TrackerDB:
             "tz_offset": int(row["tz_offset"] if row["tz_offset"] is not None else 3),
             "digest_enabled": bool(row["digest_enabled"]),
             "digest_hour": int(row["digest_hour"] if row["digest_hour"] is not None else 20),
+            "avatar_alerts": bool(_row_value(row, "avatar_alerts", 1)),
             "roblox_user_id": _row_value(row, "roblox_user_id"),
             "roblox_name": _row_value(row, "roblox_name"),
         }
@@ -1115,6 +1122,20 @@ class TrackerDB:
             )
         return {"enabled": new_enabled, "hour": new_hour}
 
+    def set_avatar_alerts(self, user_id, enabled=None):
+        """Turn notices about clothes, gestures and animations on or off."""
+        current = self.get_notify_settings(user_id)
+        new_enabled = (
+            current["avatar_alerts"] if enabled is None else bool(enabled)
+        )
+        with self._connect() as con:
+            self._ensure_settings(con, user_id)
+            con.execute(
+                "UPDATE user_settings SET avatar_alerts = ? WHERE user_id = ?",
+                (1 if new_enabled else 0, int(user_id)),
+            )
+        return {"enabled": new_enabled}
+
     # ---------- watchlist ----------
 
     def add_watch_game(self, user_id, place_id, name=None):
@@ -1170,16 +1191,21 @@ class TrackerDB:
 
     # ---------- games of one chat ----------
 
-    def remember_user_game(self, user_id, place_id, name=None, universe_id=None):
-        """Save one game of this chat. One row per place, freshest on top.
+    def remember_user_game(
+        self, user_id, roblox_id, place_id, name=None, universe_id=None
+    ):
+        """Save one game of the linked Roblox account of this chat.
 
-        A place and its universe stand for the same game, so an older row
-        with the same universe id goes away.
+        A row belongs to the Roblox id as well as the chat, so a new linked
+        account never shows the games of the old one. A place and its
+        universe stand for the same game, so an older row with the same
+        universe id goes away.
         """
-        if not place_id:
+        if not place_id or not roblox_id:
             return False
         try:
             uid = int(user_id)
+            rid = int(roblox_id)
             pid = int(place_id)
             unid = int(universe_id) if universe_id else None
         except (TypeError, ValueError):
@@ -1187,30 +1213,33 @@ class TrackerDB:
         with self._connect() as con:
             if unid:
                 con.execute(
-                    "DELETE FROM user_games WHERE user_id = ? "
+                    "DELETE FROM user_games WHERE user_id = ? AND roblox_id = ? "
                     "AND universe_id = ? AND place_id != ?",
-                    (uid, unid, pid),
+                    (uid, rid, unid, pid),
                 )
             con.execute(
                 "INSERT INTO user_games "
-                "(user_id, place_id, universe_id, name, seen_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "(user_id, roblox_id, place_id, universe_id, name, seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (user_id, place_id) DO UPDATE SET "
+                "roblox_id = excluded.roblox_id, "
                 "universe_id = COALESCE(excluded.universe_id, user_games.universe_id), "
                 "name = COALESCE(excluded.name, user_games.name), "
                 "seen_at = excluded.seen_at",
-                (uid, pid, unid, name, now_iso()),
+                (uid, rid, pid, unid, name, now_iso()),
             )
         return True
 
-    def get_user_games(self, user_id, limit=5):
-        """Last games of this chat, newest first, without duplicates."""
+    def get_user_games(self, user_id, roblox_id=None, limit=10):
+        """Last games of the linked account of this chat, newest first."""
         limit = max(1, int(limit))
+        if not roblox_id:
+            return []
         with self._connect() as con:
             rows = con.execute(
-                "SELECT * FROM user_games WHERE user_id = ? "
+                "SELECT * FROM user_games WHERE user_id = ? AND roblox_id = ? "
                 "ORDER BY seen_at DESC, place_id DESC LIMIT ?",
-                (int(user_id), limit),
+                (int(user_id), int(roblox_id), limit),
             ).fetchall()
         return [dict(row) for row in rows]
 

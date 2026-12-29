@@ -218,6 +218,37 @@ def map_game_query(text):
         return swapped[:80]
     return raw[:80]
 
+def _rank_games(games, query, raw):
+    """Order games by how well they match the name, description and genre.
+
+    A rare word in the description outranks a popular game that only shares
+    a common word with the query. Player count breaks ties.
+    """
+    items = [game for game in (games or []) if isinstance(game, dict)]
+    if not items:
+        return []
+    words = {
+        word
+        for word in re.findall(r"[\w\-]+", ((raw or "") + " " + (query or "")).lower())
+        if len(word) > 1
+    }
+    if not words:
+        return items
+
+    def score(game):
+        name = str(game.get("name") or "").lower()
+        text = " ".join(
+            str(game.get(key) or "")
+            for key in ("name", "description", "genre", "tags")
+        ).lower()
+        in_text = sum(1 for word in words if word in text)
+        in_name = sum(1 for word in words if word in name)
+        exact = 1 if name.strip() in (raw or "").strip().lower() else 0
+        return (in_name, exact, in_text, _as_int(game.get("playing")) or 0)
+
+    return sorted(items, key=score, reverse=True)
+
+
 PROFILE_URL = "https://www.roblox.com/users/{}/profile"
 GAME_URL = "https://www.roblox.com/games/{}"
 # Deep links: the first one opens the Roblox app on the exact server.
@@ -883,12 +914,35 @@ class RobloxAPI:
             "badges": [badge for badge in badges if badge.get("name")],
         }
 
+    def get_cookie_user_id(self):
+        """Roblox id of the account behind the server cookie, or None."""
+        if not self.cookie:
+            return None
+        key = "cookie_user_id"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached or None
+        rid = None
+        try:
+            data = self._request(
+                "GET",
+                f"{USERS_URL}/v1/users/authenticated",
+                headers={"Cookie": f".ROBLOSECURITY={self.cookie}"},
+            )
+            rid = _as_int((data or {}).get("id")) or None
+        except RobloxAPIError as exc:
+            log.info("Cookie account is unknown: %s", exc)
+        self._cache_put(key, rid or 0, 600)
+        return rid
+
     def get_recent_games(self, roblox_id, limit=10):
-        """Recently played games of the account behind the server cookie.
+        """Recently played games of the linked account.
 
         Roblox shows the "Continue playing" row only to a logged-in account,
-        so the cookie from the environment is required. The answer is
-        {'games': [...], 'status': 'ok'|'no_cookie'|'auth_denied'|'empty'|'error'}.
+        so the cookie from the environment is required. The row belongs to
+        the cookie account, so another linked id gets an honest empty list,
+        never the games of a stranger. The answer is
+        {'games': [...], 'status': 'ok'|'no_cookie'|'auth_denied'|'account_mismatch'|'empty'|'error'}.
         """
         rid = _as_int(roblox_id)
         out = {"games": [], "status": "error"}
@@ -897,6 +951,14 @@ class RobloxAPI:
         if not self.cookie:
             log.info("Recent games of %s: no ROBLOX_COOKIE, using public data only", rid)
             out["status"] = "no_cookie"
+            return out
+        cookie_id = self.get_cookie_user_id()
+        if cookie_id and int(cookie_id) != int(rid):
+            log.info(
+                "Recent games of %s: server cookie belongs to another account",
+                rid,
+            )
+            out["status"] = "account_mismatch"
             return out
         try:
             data = self._request(
@@ -1104,9 +1166,17 @@ class RobloxAPI:
             return result
 
     def _with_local_fallback(self, result, query, raw):
-        """Fill an empty search from the trusted local catalog."""
+        """Fill a failed search from the trusted local catalog.
+
+        A search that reached Roblox and found nothing stays empty: a rare
+        word or a typo must not turn into a row of popular games.
+        """
         result = dict(result or {})
         if result.get("games"):
+            return result
+        if result.get("ok"):
+            result.setdefault("fallback", False)
+            result.setdefault("reason", "no matches")
             return result
         words = [w for w in re.split(r"[^\w\-]+", (raw or "") + " " + (query or "")) if w]
         picked = None
@@ -1243,7 +1313,11 @@ class RobloxAPI:
                 if direct:
                     break
         if not universe_ids:
-            result = {"games": direct[:limit], "query": query, "ok": source_ok}
+            result = {
+                "games": _rank_games(direct, query, raw)[:limit],
+                "query": query,
+                "ok": source_ok,
+            }
             self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
             return result
         by_universe = {}
@@ -1269,16 +1343,18 @@ class RobloxAPI:
             seen_places.add(place_id)
             games.append(
                 {
-                    "place_id": place_id,
-                    "universe_id": universe_id,
-                    "name": game.get("name") or names.get(universe_id) or f"place {place_id}",
-                    "playing": (
-                        _as_int(game.get("playing"))
-                        if game.get("playing") is not None
-                        else counts.get(universe_id)
-                    ),
-                }
-            )
+                        "place_id": place_id,
+                        "universe_id": universe_id,
+                        "name": game.get("name") or names.get(universe_id) or f"place {place_id}",
+                        "description": game.get("description") or "",
+                        "genre": game.get("genre") or "",
+                        "playing": (
+                            _as_int(game.get("playing"))
+                            if game.get("playing") is not None
+                            else counts.get(universe_id)
+                        ),
+                    }
+                )
             if len(games) >= limit:
                 break
         for item in direct:
@@ -1287,6 +1363,7 @@ class RobloxAPI:
             if item["place_id"] in seen_places:
                 continue
             games.append(item)
+        games = _rank_games(games, query, raw)[:limit]
         result = {"games": games, "query": query, "ok": source_ok or bool(games)}
         self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
         return result

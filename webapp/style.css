@@ -733,6 +733,11 @@ main { position: relative; z-index: 2; padding: 6px 16px 0; }
 .switch-row { padding: 6px 0; border-bottom: 1px dashed var(--line); }
 .switch-row:last-child { border-bottom: 0; }
 .switch-row .row { border-bottom: 0; padding-bottom: 2px; }
+.look-toggle { align-items: center; justify-content: flex-start; cursor: pointer; }
+.look-toggle input { width: 18px; height: 18px; accent-color: #57f287; flex: 0 0 auto; }
+.watch-item { padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.watch-item:last-child { border-bottom: 0; }
+.watch-item .row { border-bottom: 0; padding-top: 0; }
 
 .heatmap {
   display: grid;

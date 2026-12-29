@@ -154,6 +154,21 @@ const I18N = {
     place_watch_desc: "Get a push when the game itself updates, and when a friend joins it.",
     place_watch_go: "Watch place",
     place_watch_hint: "No watched places yet.",
+    watch_update: "Watch for updates",
+    watch_added: "Game added to the watch list.",
+    since_short: "s",
+    min_short: "min",
+    hour_short: "h",
+    day_short: "d",
+    place_watch_since: "Updated {ago} ago",
+    place_watch_next: "Next update about {in}",
+    place_watch_updates: "{n} updates in history",
+    avatar_alerts_title: "Friend look alerts",
+    avatar_alerts_desc: "Send a notice when a friend changes clothes, gestures or animations.",
+    avatar_alerts_on: "Look alerts are on.",
+    avatar_alerts_off: "Look alerts are off. No events are logged.",
+    avatar_alerts_fail: "Could not change look alerts: ",
+    recent_account_mismatch: "Roblox gives recent games only for the account of the server cookie. For another account the list is empty.",
     admin_scope: "Owner panel",
     admin_loading: "Loading users...",
     retry: "🔄 Retry",
@@ -440,6 +455,21 @@ const I18N = {
     place_watch_desc: "Уведомление, когда игра обновилась или друг зашёл в неё.",
     place_watch_go: "Следить за местом",
     place_watch_hint: "Пока нет отслеживаемых мест.",
+    watch_update: "Следить за обновлением",
+    watch_added: "Игра добавлена в наблюдение.",
+    since_short: "с",
+    min_short: "мин",
+    hour_short: "ч",
+    day_short: "д",
+    place_watch_since: "Обновлено {ago} назад",
+    place_watch_next: "Следующее окно примерно через {in}",
+    place_watch_updates: "Обновлений в истории: {n}",
+    avatar_alerts_title: "Уведомления о внешности",
+    avatar_alerts_desc: "Присылать событие, когда друг меняет одежду, жесты или анимации.",
+    avatar_alerts_on: "Уведомления о внешности включены.",
+    avatar_alerts_off: "Уведомления о внешности выключены. События не пишутся в лог.",
+    avatar_alerts_fail: "Не удалось изменить уведомления о внешности: ",
+    recent_account_mismatch: "Roblox отдаёт недавние игры только для аккаунта серверного ROBLOX_COOKIE. Для другого аккаунта список пуст.",
     admin_scope: "Панель владельца",
     admin_loading: "Загружаю пользователей...",
     retry: "🔄 Повторить",
@@ -991,7 +1021,10 @@ el("retry").addEventListener("click", () => {
   if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
   else if (currentView === "stats") loadStats({ force: true });
   else if (currentView === "radar") loadRadar({ force: true });
-  else if (currentView === "tools") loadPlaceWatch();
+  else if (currentView === "tools") {
+    loadPlaceWatch();
+    loadAvatarAlerts();
+  }
   else if (currentView === "admin") loadAdmin();
   else loadFriends({ force: true });
 });
@@ -1061,6 +1094,7 @@ function switchView(view) {
   } else if (view === "tools") {
     subtitle.textContent = t("subtitle_tools");
     loadPlaceWatch();
+    loadAvatarAlerts();
     loadMyGames();
   } else if (view === "admin") {
     subtitle.textContent = t("subtitle_admin");
@@ -2307,16 +2341,95 @@ async function makeInvite() {
   }
 }
 
+// A compact "2 h 5 min" span for the live timer.
+function shortSpan(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days) return days + " " + t("day_short") + " " + hours + " " + t("hour_short");
+  if (hours) return hours + " " + t("hour_short") + " " + minutes + " " + t("min_short");
+  if (minutes) return minutes + " " + t("min_short");
+  return total + " " + t("since_short");
+}
+
+function tickWatchTimers() {
+  const box = el("watch-body");
+  if (!box) return;
+  const now = Math.floor(Date.now() / 1000);
+  box.querySelectorAll(".watch-since").forEach((node) => {
+    const base = Number(node.dataset.since || 0);
+    const started = Number(node.dataset.ts || now);
+    node.textContent = t("place_watch_since", {
+      ago: shortSpan(base + Math.max(0, now - started)),
+    });
+  });
+}
+
 function renderPlaceWatch(data) {
   const places = asArray(asObject(data).places);
-  const rows = places.map((item) =>
-    '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
-    '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
-    '">' + t("remove") + "</button></div>"
-  ).join("");
+  const now = Math.floor(Date.now() / 1000);
+  const rows = places.map((item) => {
+    const since =
+      item.since_seconds != null
+        ? '<div class="muted small watch-since" data-since="' + Number(item.since_seconds) +
+          '" data-ts="' + now + '">' +
+          escapeHtml(t("place_watch_since", { ago: shortSpan(item.since_seconds) })) + "</div>"
+        : "";
+    const next =
+      item.next_estimate_seconds != null
+        ? '<div class="muted small">' +
+          escapeHtml(t("place_watch_next", { in: shortSpan(item.next_estimate_seconds) })) + "</div>"
+        : "";
+    const updates =
+      item.updates
+        ? '<div class="muted small">' +
+          escapeHtml(t("place_watch_updates", { n: item.updates })) + "</div>"
+        : "";
+    return (
+      '<div class="watch-item" data-place="' + item.place_id + '">' +
+        '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
+        '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
+        '">' + t("remove") + "</button></div>" +
+        since + next + updates +
+      "</div>"
+    );
+  }).join("");
   el("watch-body").innerHTML = rows || '<p class="muted small">' + t("no_watched") + "</p>";
   el("watch-body").querySelectorAll(".unwatch").forEach((button) => {
     button.addEventListener("click", () => savePlaceWatch(button.dataset.place, true));
+  });
+}
+
+setInterval(tickWatchTimers, 1000);
+
+async function loadAvatarAlerts() {
+  const box = el("avatar-alerts");
+  if (!box || (!userId && !initData)) return;
+  try {
+    const data = await fetchJson(apiUrl("/api/settings"));
+    box.checked = data.avatar_alerts !== false;
+  } catch (err) {
+    // The switch keeps its last value when the server is not reachable.
+  }
+}
+
+const avatarAlertsInput = el("avatar-alerts");
+if (avatarAlertsInput) {
+  avatarAlertsInput.addEventListener("change", async () => {
+    const wanted = avatarAlertsInput.checked;
+    try {
+      await fetchJson("/api/settings", {
+        method: "POST",
+        body: { avatar_alerts: wanted },
+        ttl: 0,
+      });
+      haptic("light");
+      showNote(t(wanted ? "avatar_alerts_on" : "avatar_alerts_off"));
+    } catch (err) {
+      avatarAlertsInput.checked = !wanted;
+      showError(t("avatar_alerts_fail") + err.message);
+    }
   });
 }
 
@@ -2386,6 +2499,8 @@ function gameSearchCard(game) {
       '<div class="actions">' + play +
         '<button class="btn ghost game-empty" type="button" data-place="' + game.place_id + '">' +
           t("games_find_server") + "</button>" +
+        '<button class="btn ghost game-watch" type="button" data-place="' + game.place_id + '">' +
+          t("watch_update") + "</button>" +
         '<button class="btn ghost game-share" type="button" data-share="' +
           escapeHtml(shareLink) + '" data-name="' + escapeHtml(game.name || "") + '">' +
           t("games_share") + "</button>" +
@@ -2507,6 +2622,13 @@ async function searchGames() {
         shareGame(button.dataset.share, button.dataset.name);
       });
     });
+    el("games-body").querySelectorAll(".game-watch").forEach((button) => {
+      button.addEventListener("click", () => {
+        haptic("light");
+        savePlaceWatch(button.dataset.place, false);
+        showNote(t("watch_added"));
+      });
+    });
   } catch (err) {
     if (token !== gamesToken || isAbortError(err)) return;
     el("games-body").innerHTML = "";
@@ -2579,6 +2701,7 @@ function recentNote(data) {
   const key = {
     no_cookie: "recent_no_cookie",
     auth_denied: "recent_auth_denied",
+    account_mismatch: "recent_account_mismatch",
     empty: "recent_empty",
     error: "recent_error",
   }[data.recent_status];
