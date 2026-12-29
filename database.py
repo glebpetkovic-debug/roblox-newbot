@@ -299,6 +299,21 @@ CREATE INDEX IF NOT EXISTS idx_history_player
     ON status_history (roblox_id, timestamp);
 """
 
+# Indexes for the history, the subscriptions and the action log. They run
+# after the migrations, so a column added later is already in place.
+EXTRA_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_audit_user_time "
+    "ON audit_events (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_created "
+    "ON audit_events (created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_user_games_account "
+    "ON user_games (user_id, roblox_id)",
+    "CREATE INDEX IF NOT EXISTS idx_place_watchers_user "
+    "ON place_watchers (user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_reports_created "
+    "ON reports (created_at)",
+)
+
 SNAPSHOT_SQL = (
     "INSERT INTO friends "
     "(user_id, roblox_id, username, last_status, last_game, last_place_id, "
@@ -758,6 +773,12 @@ class TrackerDB:
         except Exception as exc:
             # The shell command above may hit a duplicate; never fail startup.
             log_traceback("Не могу создать уникальный ключ friends", exc)
+        for sql in EXTRA_INDEXES:
+            try:
+                con.execute(sql)
+            except Exception as exc:
+                # An index is a speed-up, never a reason to fail startup.
+                log_traceback("Не могу создать индекс", exc)
 
     def _widen_ids(self, con):
         """Make every id column BIGINT on PostgreSQL. Runs more than once safely.

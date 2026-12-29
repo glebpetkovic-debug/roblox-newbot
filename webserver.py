@@ -396,6 +396,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             response.headers["Cache-Control"] = "no-store, must-revalidate"
         elif request.path.startswith(("/api/version", "/bug")):
             response.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/static/"):
+            # A new build must reach the Mini App at once.
+            response.headers["Cache-Control"] = "no-cache"
         elif request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
@@ -971,7 +974,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
 
     @app.get("/api/radar")
     def api_radar():
-        bad = auth_error()
+        # The radar belongs to the owner panel only.
+        bad = admin_error()
         if bad:
             return bad
         user_id = resolve_user_id()
@@ -1652,6 +1656,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         except (TypeError, ValueError):
             limit = 12
         limit = max(1, min(50, limit))
+        mode = (request.args.get("filter") or "free").strip().lower()
+        if mode not in ("free", "empty", "almost"):
+            mode = "free"
         # The cursor keeps the Roblox page and our offset inside that page,
         # so a 12-card slice never drops the rest of the page.
         page_cursor = None
@@ -1675,7 +1682,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             place = None
         try:
             page, next_page, fetched_at = api.get_server_page(
-                place_id, sort_order=order, cursor=page_cursor
+                place_id, sort_order=order, cursor=page_cursor, mode=mode
             )
         except Exception as exc:
             log.warning("Server list failed for %s: %s", place_id, exc)
@@ -1698,6 +1705,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             {
                 "place_id": place_id,
                 "sort": order.lower(),
+                "filter": mode,
                 "name": (place or {}).get("name"),
                 "max_players": (place or {}).get("max_players"),
                 "servers": chunk,

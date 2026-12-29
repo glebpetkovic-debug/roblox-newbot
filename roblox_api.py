@@ -1416,23 +1416,31 @@ class RobloxAPI:
         )
         return servers
 
-    def get_server_page(self, place_id, sort_order="Asc", cursor=None, limit=100):
+    def get_server_page(self, place_id, sort_order="Asc", cursor=None, limit=100, mode="free"):
         """Single-flight wrapper: equal parallel page calls share one answer."""
         place_id = _as_int(place_id)
         if not place_id:
             return [], None, None
         order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
+        mode = str(mode or "free").lower()
+        if mode not in ("free", "empty", "almost"):
+            mode = "free"
         key = (
             "server_page",
             place_id,
             order,
             str(cursor or ""),
             max(1, min(100, int(limit))),
+            mode,
         )
         with self._flight_lock_for(key):
-            return self._get_server_page_direct(place_id, sort_order, cursor, limit)
+            return self._get_server_page_direct(
+                place_id, sort_order, cursor, limit, mode
+            )
 
-    def _get_server_page_direct(self, place_id, sort_order="Asc", cursor=None, limit=100):
+    def _get_server_page_direct(
+        self, place_id, sort_order="Asc", cursor=None, limit=100, mode="free"
+    ):
         """One page of public servers: ([servers], next_page_cursor, fetched_at).
 
         The caller walks the pages itself, so it never asks for the whole
@@ -1446,6 +1454,9 @@ class RobloxAPI:
         if not place_id:
             return [], None, None
         order = "Desc" if str(sort_order).lower().startswith("desc") else "Asc"
+        mode = str(mode or "free").lower()
+        if mode not in ("free", "empty", "almost"):
+            mode = "free"
         params = {"sortOrder": order, "limit": max(1, min(100, int(limit)))}
         # A search for free servers asks Roblox to skip full ones, and then
         # keeps only servers with a real free place (not just one slot).
@@ -1454,7 +1465,10 @@ class RobloxAPI:
             params["excludeFullGames"] = "true"
         if cursor:
             params["cursor"] = str(cursor)
-        key = ("server_page", place_id, order, str(cursor or ""), params["limit"])
+        key = (
+            "server_page", place_id, order, str(cursor or ""),
+            params["limit"], mode,
+        )
         cached = self._cache_get(key)
         if isinstance(cached, dict):
             return (
@@ -1494,6 +1508,12 @@ class RobloxAPI:
                     or not max_players
                     or playing >= max_players - 1
                 ):
+                    full_skipped += 1
+                    continue
+                if mode == "empty" and playing != 0:
+                    full_skipped += 1
+                    continue
+                if mode == "almost" and playing > max(2, max_players // 5):
                     full_skipped += 1
                     continue
             servers.append(

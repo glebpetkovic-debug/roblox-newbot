@@ -867,13 +867,10 @@ class WebAppTests(unittest.TestCase):
         self.assertIsNone(data["badges_hint"])
         self.assertIsNone(data["status_hint"])
 
-    def test_radar_endpoint(self):
+    def test_radar_endpoint_is_owner_only(self):
         self.db.add_friend(42, 157, "Builder")
         resp = self.client.get("/api/radar?user_id=42")
-        self.assertEqual(resp.status_code, 200)
-        data = resp.get_json()
-        self.assertEqual(data["games"][0]["count"], 2)
-        self.assertIn("servers", data)
+        self.assertEqual(resp.status_code, 403)
 
     def test_stats_have_heatmap_and_streaks(self):
         resp = self.client.get("/api/stats?user_id=42")

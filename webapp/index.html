@@ -28,7 +28,6 @@
       <button class="tab active" type="button" data-view="friends" data-i18n="tab_friends">Friends</button>
       <button class="tab" type="button" data-view="games" data-i18n="tab_games">Games</button>
       <button class="tab" type="button" data-view="stats" data-i18n="tab_activity">Activity</button>
-      <button class="tab" type="button" data-view="radar" data-i18n="tab_radar">Radar</button>
       <button class="tab" type="button" data-view="tools" data-i18n="tab_tools">Tools</button>
       <button class="tab hidden" id="tab-admin" type="button" data-view="admin" data-i18n="tab_admin">Admin</button>
     </nav>
@@ -84,16 +83,6 @@
       <div id="detail-body"></div>
     </section>
 
-    <section id="radar" class="view hidden">
-      <div class="toolbar">
-        <span class="muted small" data-i18n="radar_hint">Friends on the same server</span>
-        <button class="chip" id="radar-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
-      </div>
-      <div id="radar-body">
-        <p class="muted small" data-i18n="radar_loading">Looking for shared servers...</p>
-      </div>
-    </section>
-
     <section id="stats" class="view hidden">
       <div class="toolbar">
         <span class="muted small" id="stats-scope" data-i18n="stats_scope">Last 24 hours</span>
@@ -132,8 +121,14 @@
             <option value="asc" data-i18n="finder_asc">Emptiest</option>
             <option value="desc" data-i18n="finder_desc_sort">Fullest</option>
           </select>
+          <select id="finder-filter" class="search">
+            <option value="free" data-i18n="finder_filter_free">Free slots</option>
+            <option value="empty" data-i18n="finder_filter_empty">Totally empty</option>
+            <option value="almost" data-i18n="finder_filter_almost">Almost empty</option>
+          </select>
           <button class="chip" id="finder-go" type="button" data-i18n="finder_go">Find servers</button>
         </div>
+        <div class="game-chips hidden" id="finder-picks"></div>
         <div class="game-chips" id="finder-games"></div>
         <div id="finder-body"><p class="muted small" data-i18n="finder_hint">Enter a place ID to list servers.</p></div>
       </section>
@@ -165,6 +160,7 @@
           <input id="watch-place" class="search" type="text" inputmode="numeric" placeholder="Place ID" autocomplete="off" data-i18n-placeholder="place_id" />
           <button class="chip" id="watch-go" type="button" data-i18n="place_watch_go">Watch place</button>
         </div>
+        <div class="game-chips hidden" id="watch-picks"></div>
         <div class="game-chips" id="watch-games"></div>
         <div id="watch-body"><p class="muted small" data-i18n="place_watch_hint">No watched places yet.</p></div>
       </section>
@@ -188,6 +184,15 @@
         </select>
         <button class="chip" id="admin-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
       </div>
+      <section class="panel" id="admin-radar">
+        <div class="row">
+          <span class="muted small" data-i18n="radar_hint">Friends on the same server</span>
+          <button class="chip" id="radar-reload" type="button" aria-label="Refresh" data-i18n-aria="refresh">🔄</button>
+        </div>
+        <div id="radar-body">
+          <p class="muted small" data-i18n="radar_loading">Looking for shared servers...</p>
+        </div>
+      </section>
       <div id="admin-body"><p class="muted small" data-i18n="admin_loading">Loading users...</p></div>
     </section>
 

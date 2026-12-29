@@ -61,6 +61,9 @@ const I18N = {
     place_id: "Place ID",
     finder_asc: "Emptiest",
     finder_desc_sort: "Fullest",
+    finder_filter_free: "Free slots",
+    finder_filter_empty: "Totally empty",
+    finder_filter_almost: "Almost empty",
     finder_go: "Find servers",
     finder_hint: "Enter a place ID to list servers.",
     finder_age: "player counts {age} s old",
@@ -239,6 +242,8 @@ const I18N = {
     avatar_inspector: "Avatar Inspector",
     skin_cost: "Skin cost: {cost} R$ · {items} items",
     outfit_note: "{count} items are not included in the total: hidden or off-sale.",
+    inspector_hidden: "Hidden or unpriced items: {count}. The total skips them.",
+    place_watch_last: "Last update: {time}",
     outfit_error_note: "The price request failed for {count} items. This is a Roblox API error, not a hidden item. Try again later.",
     item_unavailable: "The item list is not available.",
     previous_item: "Previous item",
@@ -362,6 +367,9 @@ const I18N = {
     place_id: "ID места",
     finder_asc: "Свободные",
     finder_desc_sort: "Полные",
+    finder_filter_free: "Есть свободные места",
+    finder_filter_empty: "Совсем пустые",
+    finder_filter_almost: "Почти пустые",
     finder_go: "Найти серверы",
     finder_hint: "Введите ID места, чтобы увидеть серверы.",
     finder_age: "данные об игроках: {age} с назад",
@@ -540,6 +548,8 @@ const I18N = {
     avatar_inspector: "Разбор аватара",
     skin_cost: "Цена образа: {cost} R$ · предметов: {items}",
     outfit_note: "{count} предметов не входят в сумму: скрытые или не в продаже.",
+    inspector_hidden: "Скрытых вещей без цены: {count}. В сумму они не входят.",
+    place_watch_last: "Последнее обновление: {time}",
     outfit_error_note: "Запрос цены не удался для {count} предметов. Это ошибка API Roblox, а не скрытый предмет. Повторите позже.",
     item_unavailable: "Список предметов недоступен.",
     previous_item: "Предыдущий предмет",
@@ -803,7 +813,6 @@ const el = (id) => document.getElementById(id);
 const friendsView = el("friends");
 const detailView = el("detail");
 const statsView = el("stats");
-const radarView = el("radar");
 const gamesView = el("games");
 const toolsView = el("tools");
 const adminView = el("admin");
@@ -1020,7 +1029,6 @@ function logClick(action, meta) {
 el("retry").addEventListener("click", () => {
   if (!detailView.classList.contains("hidden") && currentId) loadFriend(currentId);
   else if (currentView === "stats") loadStats({ force: true });
-  else if (currentView === "radar") loadRadar({ force: true });
   else if (currentView === "tools") {
     loadPlaceWatch();
     loadAvatarAlerts();
@@ -1046,7 +1054,6 @@ function closeDetail() {
   detailView.classList.add("hidden");
   friendsView.classList.remove("hidden");
   statsView.classList.add("hidden");
-  radarView.classList.add("hidden");
   gamesView.classList.add("hidden");
   toolsView.classList.add("hidden");
   adminView.classList.add("hidden");
@@ -1076,7 +1083,6 @@ function switchView(view) {
   detailView.classList.add("hidden");
   friendsView.classList.toggle("hidden", view !== "friends");
   statsView.classList.toggle("hidden", view !== "stats");
-  radarView.classList.toggle("hidden", view !== "radar");
   gamesView.classList.toggle("hidden", view !== "games");
   toolsView.classList.toggle("hidden", view !== "tools");
   adminView.classList.toggle("hidden", view !== "admin");
@@ -1084,9 +1090,6 @@ function switchView(view) {
   if (view === "stats") {
     subtitle.textContent = t("subtitle_activity");
     loadStats();
-  } else if (view === "radar") {
-    subtitle.textContent = t("subtitle_radar");
-    loadRadar();
   } else if (view === "games") {
     subtitle.textContent = t("subtitle_games");
     const input = el("games-query");
@@ -1099,6 +1102,7 @@ function switchView(view) {
   } else if (view === "admin") {
     subtitle.textContent = t("subtitle_admin");
     loadAdmin();
+    loadRadar();
   } else {
     subtitle.textContent = t("subtitle_friends");
   }
@@ -1746,7 +1750,6 @@ async function loadFriend(id, options) {
   clearError();
   friendsView.classList.add("hidden");
   statsView.classList.add("hidden");
-  radarView.classList.add("hidden");
   gamesView.classList.add("hidden");
   toolsView.classList.add("hidden");
   adminView.classList.add("hidden");
@@ -1786,9 +1789,18 @@ function inspectorZone(slot) {
 
 // Cards of the worn items sit above the avatar, with a line to each zone.
 function paintInspector(friend) {
-  const items = asArray(friend.wearing);
+  const all = asArray(friend.wearing);
+  const items = all.filter((item) => item.price != null || item.price_status === "free");
   const box = el("inspector");
-  if (!box || !items.length) return;
+  if (!box) return;
+  if (!items.length) {
+    // No lines for hidden items: only a short note stays.
+    box.innerHTML = all.length
+      ? '<p class="muted small">' +
+        escapeHtml(t("inspector_hidden", { count: fmt(all.length) })) + "</p>"
+      : "";
+    return;
+  }
   const cards = items.map((item, index) => {
     const slot = item.slot
       ? t("slot") + ": " + escapeHtml(item.slot)
@@ -2257,6 +2269,9 @@ async function loadServers(options) {
       apiUrl("/api/servers", {
         place_id: place,
         sort: sort,
+        filter: sort === "asc"
+          ? (el("finder-filter") && el("finder-filter").value) || "free"
+          : "",
         limit: FINDER_PAGE,
         cursor: cursor || "",
       }),
@@ -2381,6 +2396,12 @@ function renderPlaceWatch(data) {
         ? '<div class="muted small">' +
           escapeHtml(t("place_watch_next", { in: shortSpan(item.next_estimate_seconds) })) + "</div>"
         : "";
+    const stamp = item.last_updated
+      ? '<div class="muted small">' +
+        escapeHtml(t("place_watch_last", {
+          time: String(item.last_updated).replace("T", " ").replace("Z", " UTC").slice(0, 22),
+        })) + "</div>"
+      : "";
     const updates =
       item.updates
         ? '<div class="muted small">' +
@@ -2391,7 +2412,7 @@ function renderPlaceWatch(data) {
         '<div class="row"><span>' + escapeHtml(item.name) + " · ID " + fmt(item.place_id) +
         '</span><button class="chip unwatch" type="button" data-place="' + item.place_id +
         '">' + t("remove") + "</button></div>" +
-        since + next + updates +
+        stamp + since + next + updates +
       "</div>"
     );
   }).join("");
@@ -2461,21 +2482,105 @@ el("finder-go").addEventListener("click", () => {
 });
 // Typing and switching the sort must not fire a request per key.
 el("finder-place").addEventListener("input", () => {
+  const value = (el("finder-place").value || "").trim();
   clearTimeout(finderTimer);
-  finderTimer = setTimeout(() => loadServers(), 400);
+  // A place id starts the server list at once; a name opens the live picks.
+  if (/^\d+$/.test(value)) finderTimer = setTimeout(() => loadServers(), 400);
 });
 el("finder-sort").addEventListener("change", () => {
   clearTimeout(finderTimer);
   finderTimer = setTimeout(() => loadServers(), 150);
 });
+const finderFilter = el("finder-filter");
+if (finderFilter) {
+  finderFilter.addEventListener("change", () => {
+    clearTimeout(finderTimer);
+    finderTimer = setTimeout(() => loadServers(), 150);
+  });
+}
 el("invite-go").addEventListener("click", makeInvite);
 el("watch-go").addEventListener("click", () => {
   const place = (el("watch-place").value || "").trim();
-  if (!place) {
+  if (!/^\d+$/.test(place)) {
     showError(t("enter_place"));
     return;
   }
   savePlaceWatch(place, false);
+});
+
+// Live picks by an approximate name: a click fills the place id.
+function bindGamePick(inputId, boxId, onPick) {
+  const input = el(inputId);
+  const box = el(boxId);
+  if (!input || !box) return;
+  let token = 0;
+  let controller = null;
+  let timer = null;
+  const hide = () => {
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  };
+  async function run() {
+    const query = (input.value || "").trim();
+    if (!query || /^\d+$/.test(query) || query.length < 2) {
+      hide();
+      return;
+    }
+    const mine = ++token;
+    if (controller) controller.abort();
+    controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    try {
+      const data = await fetchJson(
+        apiUrl("/api/games-search", { q: query }),
+        controller ? { signal: controller.signal } : undefined
+      );
+      if (mine !== token) return;
+      const games = asArray(data.games).slice(0, 5);
+      if (!games.length) {
+        hide();
+        return;
+      }
+      box.innerHTML = games.map((game) =>
+        '<button class="game-chip pick-game" type="button" data-place="' + game.place_id + '">' +
+          '<span class="game-chip-name">' + escapeHtml(game.name || ("place " + game.place_id)) + "</span>" +
+          '<span class="game-chip-id">ID ' + fmt(game.place_id) + "</span>" +
+        "</button>"
+      ).join("");
+      box.classList.remove("hidden");
+      box.querySelectorAll(".pick-game").forEach((button) => {
+        button.addEventListener("click", () => {
+          input.value = button.dataset.place;
+          hide();
+          haptic("light");
+          onPick();
+        });
+      });
+    } catch (err) {
+      if (!isAbortError(err)) hide();
+    }
+  }
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, 350);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      clearTimeout(timer);
+      if (/^\d+$/.test((input.value || "").trim())) {
+        hide();
+        onPick();
+        return;
+      }
+      run();
+    }
+  });
+}
+
+bindGamePick("finder-place", "finder-picks", () => loadServers());
+bindGamePick("watch-place", "watch-picks", () => {
+  const place = (el("watch-place").value || "").trim();
+  if (/^\d+$/.test(place)) savePlaceWatch(place, false);
 });
 
 /* ---------- Games: search by genre or description ---------- */
@@ -2899,6 +3004,67 @@ function metaText(meta) {
     .join(" · ");
 }
 
+// The audit actions are stored as keys. The feed shows a plain sentence
+// with the name of the chat, never the raw key.
+function auditPhrase(action, meta) {
+  meta = meta && typeof meta === "object" ? meta : {};
+  const place = meta.place_id != null ? " · " + fmt(meta.place_id) : "";
+  const query = meta.q ? ": " + String(meta.q).slice(0, 60) : "";
+  const account = meta.username ? " @" + meta.username : "";
+  const ru = {
+    view_friends: "открыл вкладку «Друзья»",
+    view_games: "открыл вкладку «Игры»",
+    view_stats: "открыл вкладку «Активность»",
+    view_tools: "открыл вкладку «Инструменты»",
+    view_admin: "открыл админку",
+    view_radar: "нажал на радар",
+    games_search: "искал игры" + query,
+    servers_lookup: "искал пустые серверы" + place,
+    place_watch: meta.remove
+      ? "снял наблюдение за игрой" + place
+      : "следит за обновлением игры" + place,
+    watch_game: meta.remove
+      ? "убрал игру из наблюдения" + place
+      : "добавил игру в наблюдение" + place,
+    link_account: "привязал Roblox-аккаунт" + account,
+    report: "отправил жалобу в книгу жалоб",
+    audit_clear: "очистил лог действий",
+    find_friend: "искал друга" + query,
+    add_friend: "добавил друга" + query,
+    remove_friend: "удалил друга",
+  };
+  const en = {
+    view_friends: "opened the Friends tab",
+    view_games: "opened the Games tab",
+    view_stats: "opened the Activity tab",
+    view_tools: "opened the Tools tab",
+    view_admin: "opened the admin panel",
+    view_radar: "opened the radar",
+    games_search: "searched games" + query,
+    servers_lookup: "searched empty servers" + place,
+    place_watch: meta.remove
+      ? "stopped watching a game" + place
+      : "started watching a game" + place,
+    watch_game: meta.remove
+      ? "removed a watched game" + place
+      : "added a watched game" + place,
+    link_account: "linked a Roblox account" + account,
+    report: "sent a complaint",
+    audit_clear: "cleared the action log",
+    find_friend: "searched a friend" + query,
+    add_friend: "added a friend" + query,
+    remove_friend: "removed a friend",
+  };
+  const table = lang === "ru" ? ru : en;
+  if (table[action]) return table[action];
+  return String(action || "").replace(/_/g, " ");
+}
+
+function auditLine(event, who) {
+  const phrase = auditPhrase(event.action, event.meta);
+  return who ? who + " " + phrase : phrase;
+}
+
 function adminFeedBlock(data) {
   const names = {};
   (data.users || []).forEach((user) => {
@@ -2908,11 +3074,12 @@ function adminFeedBlock(data) {
     const who = event.username || names[String(event.user_id)] || "ID " + fmt(event.user_id);
     return (
       '<div class="audit-row" data-id="' + escapeHtml(String(event.id)) + '">' +
-        '<div class="row"><b>' + escapeHtml(event.action || "") + "</b>" +
+        '<div class="row"><b>' + escapeHtml(auditLine(event, who)) + "</b>" +
           '<span class="muted small">' + escapeHtml(event.created_at || "") + "</span>" +
           '<button class="chip audit-del" type="button" data-id="' +
             escapeHtml(String(event.id)) + '" aria-label="delete">✕</button></div>' +
-        '<div class="muted small">' + escapeHtml(who) + " · ID " + fmt(event.user_id) + "</div>" +
+        '<div class="muted small">ID ' + fmt(event.user_id) +
+          (event.action ? " · " + escapeHtml(event.action) : "") + "</div>" +
         '<div class="muted small audit-meta">' + escapeHtml(metaText(event.meta)) + "</div>" +
       "</div>"
     );
@@ -3160,7 +3327,10 @@ function autoRefresh() {
   }
   if (currentView === "friends") loadFriends({ silent: true });
   else if (currentView === "stats") loadStats({ silent: true });
-  else if (currentView === "radar") loadRadar({ silent: true });
+  else if (currentView === "admin") {
+    loadAdmin();
+    loadRadar({ silent: true });
+  }
 }
 
 if (autoRefreshTimer) clearInterval(autoRefreshTimer);
@@ -3229,8 +3399,10 @@ function setLanguage(next) {
     subtitle.textContent = t("subtitle_" + (currentView === "stats" ? "activity" : currentView));
     if (currentView === "friends") renderList();
     else if (currentView === "stats" && statsData) renderStats(statsData);
-    else if (currentView === "radar" && lastRadar) renderRadar(lastRadar);
-    else if (currentView === "admin" && lastAdmin) renderAdmin(lastAdmin);
+    else if (currentView === "admin" && lastAdmin) {
+      renderAdmin(lastAdmin);
+      if (lastRadar) renderRadar(lastRadar);
+    }
   }
   if (currentView === "tools" && lastGames) renderGames(lastGames);
   if (currentView === "stats" && lastUpdates) renderUpdates(lastUpdates);
