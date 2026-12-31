@@ -1013,8 +1013,10 @@ async function fetchJson(url, options) {
 }
 
 // Every action of the chat goes into audit_events for the Admin feed.
+// Technical tab views stay out: they would write a row on every tap.
 function logClick(action, meta) {
   if (!userId && !initData) return;
+  if (String(action || "").startsWith("view_")) return;
   try {
     fetchJson("/api/audit", {
       method: "POST",
@@ -1078,7 +1080,6 @@ function switchView(view) {
   cancelAllRequests(view === "stats" ? "stats" : view);
   currentView = view;
   haptic("light");
-  logClick("view_" + view, { tab: view });
   backBtn.classList.add("hidden");
   detailView.classList.add("hidden");
   friendsView.classList.toggle("hidden", view !== "friends");
@@ -2692,7 +2693,7 @@ async function searchGames() {
   cancelRequest("games");
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   if (controller) viewSignals.games = controller;
-  logClick("games_search", { q: query.slice(0, 80) });
+  // The server writes one games_search audit row itself; no duplicate POST.
   el("games-body").innerHTML = '<p class="muted small">' + t("games_loading") + "</p>";
   try {
     const data = await fetchJson(
@@ -3344,6 +3345,7 @@ document.addEventListener("visibilitychange", () => {
 let knownVersion = null;
 
 async function checkVersion() {
+  if (document.visibilityState && document.visibilityState !== "visible") return;
   try {
     const data = await fetchJson(apiUrl("/api/version"), { ttl: 0 });
     if (!data || !data.version) return;

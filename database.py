@@ -39,6 +39,8 @@ log = logging.getLogger("tracker.db")
 DEFAULT_INTERVAL = 300  # seconds
 # How long the bot waits for the nickname after "Add friend".
 PENDING_INPUT_TTL = 30 * 60
+# Keep the action log small on Neon Free: only the newest rows stay.
+AUDIT_MAX_ROWS = 1000
 
 
 class DatabaseError(RuntimeError):
@@ -742,6 +744,8 @@ class TrackerDB:
         self.backend = backend or make_backend(path, **options)
         self.path = getattr(self.backend, "path", self.backend.name)
         self.name = self.backend.name
+        self._audit_writes = 0
+        self._audit_lock = threading.Lock()
 
     def _connect(self):
         return self.backend.connect()
@@ -1664,10 +1668,30 @@ class TrackerDB:
                     "VALUES (?, ?, ?, ?, ?)",
                     (uid, username, action, meta, now_iso()),
                 )
-            return True
         except Exception:
             log.warning("Не могу записать действие %r чата %s", action, uid)
             return False
+        with self._audit_lock:
+            self._audit_writes += 1
+            due = self._audit_writes % 25 == 0
+        if due:
+            try:
+                self.prune_audit_events(AUDIT_MAX_ROWS)
+            except Exception:
+                log.warning("Не могу подрезать лог действий", exc_info=True)
+        return True
+
+    def prune_audit_events(self, keep=AUDIT_MAX_ROWS):
+        """Drop the oldest action rows. Friends and reports are not touched."""
+        keep = max(50, min(5000, int(keep)))
+        with self._connect() as con:
+            result = con.execute(
+                "DELETE FROM audit_events WHERE id NOT IN ("
+                "SELECT id FROM audit_events "
+                "ORDER BY created_at DESC, id DESC LIMIT ?)",
+                (keep,),
+            )
+            return int(getattr(result, "rowcount", 0) or 0)
 
     def get_audit_events(self, limit=60, user_id=None):
         """Newest actions first, all chats or one chat."""

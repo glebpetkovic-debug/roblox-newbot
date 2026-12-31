@@ -354,6 +354,64 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     # redraw from firing the same presence call, yet a change still shows.
     status_cache = {}
     status_ttl = 8
+    # In-memory TTL cache with single-flight for frequent read endpoints.
+    # It keeps repeated screens away from Neon PostgreSQL.
+    read_cache = {}
+    read_locks = {}
+    read_guard = threading.Lock()
+
+    def read_peek(key):
+        now = time.time()
+        with read_guard:
+            item = read_cache.get(key)
+            if not item:
+                return None
+            if item[0] <= now:
+                read_cache.pop(key, None)
+                return None
+            return item[1]
+
+    def read_store(key, value, ttl):
+        if value is None or ttl <= 0:
+            return value
+        with read_guard:
+            if len(read_cache) >= 200:
+                now = time.time()
+                for old_key in [k for k, v in read_cache.items() if v[0] <= now]:
+                    read_cache.pop(old_key, None)
+                if len(read_cache) >= 200:
+                    read_cache.clear()
+            read_cache[key] = (time.time() + ttl, value)
+        return value
+
+    def read_drop(*groups):
+        if not groups:
+            read_cache.clear()
+            return
+        with read_guard:
+            for key in [k for k in read_cache if k and k[0] in groups]:
+                read_cache.pop(key, None)
+
+    def read_cached(key, ttl, loader):
+        hit = read_peek(key)
+        if hit is not None:
+            return hit
+        with read_guard:
+            lock = read_locks.get(key)
+            if lock is None:
+                if len(read_locks) > 200:
+                    read_locks.clear()
+                lock = threading.Lock()
+                read_locks[key] = lock
+        with lock:
+            hit = read_peek(key)
+            if hit is not None:
+                return hit
+            value = loader()
+            read_store(key, value, ttl)
+            with read_guard:
+                read_locks.pop(key, None)
+            return value
 
     def build_version():
         """Deploy stamp for the Mini App: env first, then static files."""
@@ -393,16 +451,12 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             response.headers["Content-Type"] = ctype + "; charset=utf-8"
         response.headers["X-App-Version"] = app_version
         if ctype.startswith("text/html"):
+            # HTML is always fresh; static assets are cached by the browser.
             response.headers["Cache-Control"] = "no-store, must-revalidate"
-        elif request.path.startswith(("/api/version", "/bug")):
+        elif request.path == "/health" or request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
-            # A new build must reach the Mini App at once.
-            response.headers["Cache-Control"] = "no-cache"
-        elif request.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        elif request.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=300"
+            response.headers["Cache-Control"] = "public, max-age=3600"
         return response
 
     @app.errorhandler(404)
@@ -514,8 +568,15 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         given = request.headers.get("X-Backup-Token", "")
         return hmac.compare_digest(given, backup_token)
 
+    # Technical screen views are not useful in the admin feed and would
+    # write a Neon row on every tap.
+    NOISY_AUDIT = {"click", "render", "poll", "heartbeat", "page_view"}
+
     def audit(action, meta=None):
         """Write one action of this chat into audit_events. Never blocks."""
+        action = str(action or "").strip()[:80]
+        if not action or action.startswith("view_") or action in NOISY_AUDIT:
+            return False
         try:
             user_id = resolve_user_id()
             if not user_id:
@@ -577,6 +638,12 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         return {rid: AVATAR_CACHE.get(rid) for rid in ids}
 
     def live_friends(user_id):
+        """Cached rows plus live snapshot; equal parallel calls share one."""
+        return read_cached(
+            ("friends", int(user_id)), 5, lambda: _live_friends_uncached(user_id)
+        )
+
+    def _live_friends_uncached(user_id):
         """Rows plus their live snapshot, as the Mini App needs them."""
         rows = db.get_friends(user_id)
         ids = [row["roblox_id"] for row in rows]
@@ -708,6 +775,13 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             )
 
     def place_watch_json(user_id):
+        """Cached watched places with the update history and timing."""
+        return read_cached(
+            ("place_watch", int(user_id)), 10,
+            lambda: _place_watch_json_uncached(user_id),
+        )
+
+    def _place_watch_json_uncached(user_id):
         """Watched places with the update history and its timing.
 
         The Mini App shows a live timer from the last known update stamp and
@@ -716,7 +790,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         rows = db.get_place_watchers(user_id)
         events = {}
         try:
-            for event in db.get_place_events(user_id, limit=200):
+            for event in db.get_place_events(user_id, limit=100):
                 events.setdefault(int(event["place_id"]), []).append(event)
         except Exception as exc:
             log.warning("Place events failed: %s", database.safe_reason(exc))
@@ -940,6 +1014,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 )
             stage = "db"
             added = db.add_friend(user_id, user["id"], user["name"])
+            read_drop("friends", "stats")
             log.info(
                 "Add friend: chat %s -> %s (ID %s), added=%s",
                 user_id,
@@ -1239,6 +1314,9 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         if not user_id:
             return jsonify({"error": "user_id is missing"}), 400
 
+        cached_stats = read_peek(("stats", int(user_id)))
+        if cached_stats is not None:
+            return jsonify(cached_stats)
         settings = db.get_notify_settings(user_id)
         tz = settings["tz_offset"]
         rows = db.get_friends(user_id)
@@ -1380,32 +1458,31 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
 
         heat = activity.heatmap_days(long_events, tz)
 
-        return jsonify(
-            {
-                "user_id": user_id,
-                "hours": 24,
-                "tz_offset": tz,
-                "total_seconds": summary["total_seconds"],
-                "total_text": activity.duration_en(summary["total_seconds"]),
-                "friends_total": len(rows),
-                "friends_active": len(active),
-                "sessions_count": len(summary["sessions"]),
-                "history_events": history_events,
-                "top_games": games,
-                "timeline": timeline,
-                "active_friends": active,
-                "heatmap": {
-                    "hours": heat["hours"],
-                    "total": heat["total"],
-                    "peak_hour": heat["peak_hour"],
-                    "days": 14,
-                },
-                "streaks": streaks,
-                "squads": squads,
-                "switches": switches,
-                "invite_text": invite_text,
-            }
-        )
+        payload = {
+            "user_id": user_id,
+            "hours": 24,
+            "tz_offset": tz,
+            "total_seconds": summary["total_seconds"],
+            "total_text": activity.duration_en(summary["total_seconds"]),
+            "friends_total": len(rows),
+            "friends_active": len(active),
+            "sessions_count": len(summary["sessions"]),
+            "history_events": history_events,
+            "top_games": games,
+            "timeline": timeline,
+            "active_friends": active,
+            "heatmap": {
+                "hours": heat["hours"],
+                "total": heat["total"],
+                "peak_hour": heat["peak_hour"],
+                "days": 14,
+            },
+            "streaks": streaks,
+            "squads": squads,
+            "switches": switches,
+            "invite_text": invite_text,
+        }
+        return jsonify(read_store(("stats", int(user_id)), payload, 20))
 
     @app.get("/api/settings")
     def api_settings_get():
@@ -1486,6 +1563,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         else:
             name = body.get("name") or db.game_name(place_id)
             db.add_watch_game(user_id, place_id, name)
+        read_drop("friends", "stats", "place_watch")
         audit("watch_game", {"place_id": place_id, "remove": bool(body.get("remove"))})
         return jsonify(settings_json(user_id))
 
@@ -1522,7 +1600,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         if raw_user.isdigit():
             feed_user = int(raw_user)
         try:
-            events = db.get_audit_events(limit=80, user_id=feed_user)
+            events = db.get_audit_events(limit=60, user_id=feed_user)
         except Exception as exc:
             log.warning("Admin audit feed failed: %s", database.safe_reason(exc))
             events = []
@@ -1832,6 +1910,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return jsonify({"error": "place_id is missing"}), 400
         if body.get("remove"):
             db.remove_place_watcher(user_id, place_id)
+            read_drop("place_watch")
             audit("place_watch", {"place_id": place_id, "remove": True})
             return jsonify(place_watch_json(user_id))
         details = {}
@@ -1860,6 +1939,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             }
         if snapshot:
             db.save_place_snapshot(place_id, snapshot)
+        read_drop("place_watch")
         audit("place_watch", {"place_id": place_id, "remove": False})
         return jsonify(place_watch_json(user_id))
 
@@ -2009,6 +2089,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         db.set_roblox_link(
             user_id, user["id"], user.get("displayName") or user.get("name")
         )
+        read_drop("friends", "stats", "place_watch")
         audit("link_account", {"roblox_id": user["id"], "username": user.get("name")})
         # Another account means another game history.
         try:

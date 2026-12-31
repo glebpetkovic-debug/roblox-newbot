@@ -461,8 +461,16 @@ def _user_brief(item):
 
 
 class RobloxAPI:
-    def __init__(self, session=None, timeout=10, retries=3, sleep=time.sleep, cookie=None):
-        self.timeout = timeout
+    def __init__(self, session=None, timeout=4, retries=3, sleep=time.sleep, cookie=None):
+        # Hard wall for every Roblox call: 3-5 seconds keeps Render threads free.
+        try:
+            self.timeout = max(3.0, min(5.0, float(timeout)))
+        except (TypeError, ValueError):
+            self.timeout = 4.0
+        # Adaptive cooldown after 429, 5xx or a network error. Every caller
+        # shares it, so a busy loop slows down instead of hammering Roblox.
+        self._cooldown_until = 0.0
+        self._cooldown_lock = threading.Lock()
         self.retries = max(1, int(retries))
         self.sleep = sleep
         # Roblox wants a login cookie for the presence endpoint. One value
@@ -541,6 +549,24 @@ class RobloxAPI:
         """Use a database for asset prices, so a restart keeps them."""
         self.price_store = store
 
+    def cooldown_remaining(self):
+        """Seconds until the next Roblox call may go out. Zero normally."""
+        with self._cooldown_lock:
+            return max(0.0, self._cooldown_until - time.time())
+
+    def _set_cooldown(self, seconds):
+        """Wait at least seconds before the next call to Roblox."""
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            return
+        if seconds <= 0:
+            return
+        with self._cooldown_lock:
+            until = time.time() + min(seconds, 30.0)
+            if until > self._cooldown_until:
+                self._cooldown_until = until
+
     def _flight_lock_for(self, key):
         """The lock of one in-flight key, so twins wait instead of repeat."""
         with self._flight_lock:
@@ -560,6 +586,9 @@ class RobloxAPI:
         budget = self.retries
         while attempt < budget:
             attempt += 1
+            wait = self.cooldown_remaining()
+            if wait > 0.05:
+                self.sleep(min(wait, 30.0))
             try:
                 with self._sem:
                     resp = self.session.request(
@@ -568,7 +597,9 @@ class RobloxAPI:
             except requests.RequestException as exc:
                 last_error = f"network error: {exc}"
                 log.warning("Request failed: %s", last_error)
-                self.sleep(min(2 ** (attempt - 1), 5))
+                pause = min(2 ** (attempt - 1), 5)
+                self._set_cooldown(pause * 2)
+                self.sleep(pause)
                 continue
 
             self.last_status = resp.status_code
@@ -621,6 +652,7 @@ class RobloxAPI:
                 retry_after = resp.headers.get("Retry-After")
                 delay = float(retry_after) if retry_after else min(2 ** (attempt - 1), 10)
                 last_error = "rate limited by Roblox"
+                self._set_cooldown(min(delay, 15) * 2)
                 log.warning("Rate limited, retry in %.1fs", delay)
                 self.sleep(min(delay, 15))
                 continue
@@ -631,7 +663,9 @@ class RobloxAPI:
             if resp.status_code >= 500:
                 last_error = f"Roblox server error {resp.status_code}"
                 log.warning(last_error)
-                self.sleep(min(2 ** (attempt - 1), 5))
+                pause = min(2 ** (attempt - 1), 5)
+                self._set_cooldown(pause * 2)
+                self.sleep(pause)
                 continue
 
             if resp.status_code == 401:
@@ -1044,32 +1078,36 @@ class RobloxAPI:
         cached = self._cache_get(key)
         if cached is not None:
             return json.loads(json.dumps(cached))
-        sources = (
-            ("favorites", f"{GAMES_URL}/v2/users/{rid}/favorite/games"),
-            ("created", f"{GAMES_URL}/v2/users/{rid}/games"),
-        )
-        for key, url in sources:
-            try:
-                data = self._request("GET", url, params={"limit": 25})
-            except RobloxAPIError as exc:
-                log.warning("User games (%s) failed for %s: %s", key, rid, exc)
-                continue
-            for game in (data or {}).get("data") or []:
-                place_id = _as_int(game.get("rootPlaceId") or game.get("placeId"))
-                if not place_id:
+        with self._flight_lock_for(key):
+            cached = self._cache_get(key)
+            if cached is not None:
+                return json.loads(json.dumps(cached))
+            sources = (
+                ("favorites", f"{GAMES_URL}/v2/users/{rid}/favorite/games"),
+                ("created", f"{GAMES_URL}/v2/users/{rid}/games"),
+            )
+            for group, url in sources:
+                try:
+                    data = self._request("GET", url, params={"limit": 25})
+                except RobloxAPIError as exc:
+                    log.warning("User games (%s) failed for %s: %s", group, rid, exc)
                     continue
-                result[key].append(
-                    {
-                        "place_id": place_id,
-                        "name": game.get("name") or f"place {place_id}",
-                        "playing": _as_int(game.get("playing")),
-                    }
-                )
-        recent = self.get_recent_games(rid)
-        result["recent"] = recent["games"]
-        result["recent_status"] = recent["status"]
-        self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
-        return result
+                for game in (data or {}).get("data") or []:
+                    place_id = _as_int(game.get("rootPlaceId") or game.get("placeId"))
+                    if not place_id:
+                        continue
+                    result[group].append(
+                        {
+                            "place_id": place_id,
+                            "name": game.get("name") or f"place {place_id}",
+                            "playing": _as_int(game.get("playing")),
+                        }
+                    )
+            recent = self.get_recent_games(rid)
+            result["recent"] = recent["games"]
+            result["recent_status"] = recent["status"]
+            self._cache_put(key, json.loads(json.dumps(result)), GAMES_CACHE_SECONDS)
+            return result
 
     def get_place_details(self, place_id):
         """Name, player count and the 'updated' stamp of a place."""
@@ -2087,26 +2125,32 @@ class RobloxAPI:
             cached = self._cache_get(key)
             if cached is not None:
                 return json.loads(json.dumps(cached))
-        profile = self.get_user_details(rid)
-        profile["counts"] = self.get_counts(rid)
-        profile["avatars"] = self.get_avatars(rid)
-        profile["wearing"] = self.get_currently_wearing(rid)
-        profile["badges"] = self.get_badges(rid)
-        profile["profile_url"] = PROFILE_URL.format(rid)
-        if snapshot is None:
-            try:
-                snapshot = self.get_status(rid)
-            except RobloxAPIError as exc:
-                log.warning("Status failed for %s: %s", rid, exc)
-                snapshot = dict(STATUS_UNAVAILABLE)
-        profile["snapshot"] = snapshot
-        if snapshot is not None and not profile.get("snapshot", {}).get("auth_required"):
-            # Store a detached copy: callers may change their own result.
-            try:
-                self._cache_put(key, json.loads(json.dumps(profile)), PROFILE_CACHE_SECONDS)
-            except (TypeError, ValueError):
-                pass
-        return profile
+        # Equal parallel card requests share one set of Roblox calls.
+        with self._flight_lock_for(("profile", rid, bool(snapshot))):
+            if snapshot is None:
+                cached = self._cache_get(key)
+                if cached is not None:
+                    return json.loads(json.dumps(cached))
+            profile = self.get_user_details(rid)
+            profile["counts"] = self.get_counts(rid)
+            profile["avatars"] = self.get_avatars(rid)
+            profile["wearing"] = self.get_currently_wearing(rid)
+            profile["badges"] = self.get_badges(rid)
+            profile["profile_url"] = PROFILE_URL.format(rid)
+            if snapshot is None:
+                try:
+                    snapshot = self.get_status(rid)
+                except RobloxAPIError as exc:
+                    log.warning("Status failed for %s: %s", rid, exc)
+                    snapshot = dict(STATUS_UNAVAILABLE)
+            profile["snapshot"] = snapshot
+            if snapshot is not None and not profile.get("snapshot", {}).get("auth_required"):
+                # Store a detached copy: callers may change their own result.
+                try:
+                    self._cache_put(key, json.loads(json.dumps(profile)), PROFILE_CACHE_SECONDS)
+                except (TypeError, ValueError):
+                    pass
+            return profile
 
     # ---------- snapshots ----------
 
