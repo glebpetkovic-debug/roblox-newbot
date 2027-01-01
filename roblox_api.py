@@ -1987,15 +1987,19 @@ class RobloxAPI:
             "off_sale": off_sale,
         }
 
-    def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE):
-        """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'."""
+    def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE, refresh=False):
+        """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'.
+
+        refresh=True skips the cached URL, so a 404 or a broken image can get
+        a fresh link from Roblox.
+        """
         ids = [int(i) for i in roblox_ids]
         if not ids:
             return {}
         urls = {}
         missing = []
         for rid in ids:
-            cached = self._cache_get(("thumb", kind, size, rid))
+            cached = None if refresh else self._cache_get(("thumb", kind, size, rid))
             if cached:
                 urls[rid] = cached
             else:
@@ -2016,8 +2020,7 @@ class RobloxAPI:
             )
         except RobloxAPIError as exc:
             log.warning("Thumbnail lookup failed: %s", exc)
-            return {}
-        urls = {}
+            return urls
         for item in data.get("data") or []:
             if not isinstance(item, dict):
                 continue

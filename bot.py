@@ -751,12 +751,11 @@ def check_user(user_id, notify=True):
                     text = build_change_message(friend["username"], old, new, spent)
                 if text and not notify_allowed(settings, new, watch_ids):
                     text = None
-                # One status change is one message, never two.
+                # One status change is one message, never two, even when a
+                # manual check and the background loop overlap.
                 key = status_key(new)
-                if text and remembered_notice(user_id, friend["roblox_id"]) == key:
+                if text and not claim_notice(user_id, friend["roblox_id"], key):
                     text = None
-                if text:
-                    remember_notice(user_id, friend["roblox_id"], key)
         else:
             # Same state as before: keep the dedupe mark up to date.
             remember_notice(user_id, friend["roblox_id"], status_key(new))
@@ -1326,14 +1325,31 @@ def snapshot_is_fresh(friend, max_age=SNAPSHOT_FRESH_SECONDS):
         return False
 
 
+_NOTICE_LOCK = threading.Lock()
+
+
 def remembered_notice(user_id, roblox_id):
-    return _LAST_NOTICE.get((int(user_id), int(roblox_id)))
+    with _NOTICE_LOCK:
+        return _LAST_NOTICE.get((int(user_id), int(roblox_id)))
 
 
 def remember_notice(user_id, roblox_id, status):
-    if len(_LAST_NOTICE) > 5000:
-        _LAST_NOTICE.clear()
-    _LAST_NOTICE[(int(user_id), int(roblox_id))] = status
+    with _NOTICE_LOCK:
+        if len(_LAST_NOTICE) > 5000:
+            _LAST_NOTICE.clear()
+        _LAST_NOTICE[(int(user_id), int(roblox_id))] = status
+
+
+def claim_notice(user_id, roblox_id, status):
+    """True and mark the status when no other check sent it already."""
+    key = (int(user_id), int(roblox_id))
+    with _NOTICE_LOCK:
+        if _LAST_NOTICE.get(key) == status:
+            return False
+        if len(_LAST_NOTICE) > 5000:
+            _LAST_NOTICE.clear()
+        _LAST_NOTICE[key] = status
+        return True
 
 
 def checker_loop(stop_event, tick=20):

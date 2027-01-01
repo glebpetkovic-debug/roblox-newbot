@@ -383,6 +383,8 @@ main { position: relative; z-index: 2; padding: 6px 16px 0; }
   flex: 0 0 auto;
 }
 
+.avatar-fallback { object-fit: contain; background: transparent; }
+
 .card-info { min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .card-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-game { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -655,6 +657,8 @@ main { position: relative; z-index: 2; padding: 6px 16px 0; }
   vertical-align: middle;
   background: var(--panel-2);
 }
+
+.mini-avatar.avatar-fallback { object-fit: contain; }
 
 /* radar, heatmap, streaks */
 

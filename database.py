@@ -756,6 +756,12 @@ class TrackerDB:
     def _connect(self):
         return self.backend.connect()
 
+    def ping(self):
+        """True when the storage answers a tiny query. Raises on failure."""
+        with self._connect() as con:
+            con.execute("SELECT 1")
+        return True
+
     def init_db(self):
         """Create every table at startup, then add missing columns."""
         with self._connect() as con:

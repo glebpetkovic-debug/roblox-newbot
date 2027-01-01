@@ -71,6 +71,15 @@ STATUS_LABELS = {
 
 AVATAR_CACHE = {}
 CACHE_SIZE = 500
+# A thumbnail URL or a missing answer is not kept forever: Roblox links can
+# expire and a short 429 must not stick a broken avatar for the whole run.
+AVATAR_CACHE_TTL = 300
+AVATAR_MISS_TTL = 20
+# Proxied avatar bytes: one entry per (player, kind), small TTL.
+AVATAR_IMAGE_CACHE = {}
+AVATAR_IMAGE_TTL = 600
+AVATAR_IMAGE_MAX = 200
+AVATAR_IMAGE_LOCK = threading.Lock()
 
 # Some systems do not know these extensions, and a browser refuses a
 # stylesheet or a script that comes with the wrong type.
@@ -451,13 +460,16 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             response.headers["Content-Type"] = ctype + "; charset=utf-8"
         response.headers["X-App-Version"] = app_version
         if ctype.startswith("text/html"):
-            # HTML is always fresh; static assets are cached by the browser.
-            response.headers["Cache-Control"] = "no-store, must-revalidate"
+            # Only HTML must always be fresh. API answers are never stored.
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         elif request.path == "/health" or request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
-        elif request.path.startswith("/static/"):
-            # Revalidate static files, so a new build reaches the app at once.
-            response.headers["Cache-Control"] = "no-cache"
+        elif request.path.startswith("/avatar/"):
+            # The avatar proxy sets its own header: a real image may be cached,
+            # a placeholder SVG must not be.
+            response.headers.setdefault("Cache-Control", "no-store")
+        elif request.path.startswith(("/static/", "/app.js", "/style.css")):
+            response.headers["Cache-Control"] = "public, max-age=300"
         return response
 
     @app.errorhandler(404)
@@ -612,7 +624,12 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
     def avatars_for(ids):
         """{roblox_id: avatar url}. A failed Roblox call gives empty urls."""
         ids = [int(rid) for rid in ids]
-        missing = [rid for rid in ids if rid not in AVATAR_CACHE]
+        now = time.time()
+        missing = []
+        for rid in ids:
+            item = AVATAR_CACHE.get(rid)
+            if not item or item[0] <= now:
+                missing.append(rid)
         if missing:
             try:
                 urls = api.get_thumbnails(
@@ -629,10 +646,141 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             if not isinstance(urls, dict):
                 urls = {}
             for rid in missing:
-                AVATAR_CACHE[rid] = urls.get(rid)
+                url = urls.get(rid)
+                if url:
+                    AVATAR_CACHE[rid] = (now + AVATAR_CACHE_TTL, url)
+                else:
+                    # A missing URL is retried soon, not kept forever.
+                    AVATAR_CACHE[rid] = (now + AVATAR_MISS_TTL, None)
             while len(AVATAR_CACHE) > CACHE_SIZE:
                 AVATAR_CACHE.pop(next(iter(AVATAR_CACHE)))
-        return {rid: AVATAR_CACHE.get(rid) for rid in ids}
+        result = {}
+        for rid in ids:
+            item = AVATAR_CACHE.get(rid)
+            result[rid] = item[1] if item else None
+        return result
+
+    def avatar_initials(name, rid):
+        """One or two letters for the SVG placeholder."""
+        text = "".join(
+            ch if ch.isalnum() else " " for ch in str(name or "")
+        ).strip()
+        words = [word for word in text.split() if word]
+        if len(words) >= 2:
+            letters = (words[0][0] + words[1][0]).upper()
+        elif words:
+            letters = words[0][:2].upper()
+        else:
+            letters = "RF"
+        return letters[:2] or "RF"
+
+    def avatar_placeholder(name, rid):
+        """Small SVG with the initials of a player. Never an icon of a broken file."""
+        letters = avatar_initials(name, rid)
+        hue = (int(rid) * 47 + len(letters) * 13) % 360
+        hue2 = (hue + 40) % 360
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" '
+            'viewBox="0 0 160 160">'
+            '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0" stop-color="hsl({hue},52%,42%)"/>'
+            f'<stop offset="1" stop-color="hsl({hue2},58%,26%)"/>'
+            '</linearGradient></defs>'
+            '<rect width="160" height="160" rx="28" fill="url(#g)"/>'
+            '<text x="80" y="101" text-anchor="middle" '
+            'font-family="Arial,Helvetica,sans-serif" font-size="62" '
+            f'font-weight="700" fill="#ffffff">{letters}</text>'
+            '</svg>'
+        )
+        return svg.encode("utf-8")
+
+    def download_avatar_image(url):
+        """(bytes, content_type) of a real image, or None for a broken answer."""
+        if not url:
+            return None
+        session = getattr(api, "session", None) or requests
+        timeout = min(4.0, float(getattr(api, "timeout", 4) or 4))
+        try:
+            resp = session.get(
+                url,
+                timeout=timeout,
+                headers={"Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8"},
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.content or b""
+            if len(data) < 64:
+                return None
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype and not ctype.startswith("image/"):
+                return None
+            # Reject an HTML error page that Roblox sends with some 200 codes.
+            head = data[:12]
+            if not (
+                head.startswith(b"\x89PNG\r\n\x1a\n")
+                or head.startswith(b"\xff\xd8\xff")
+                or head.startswith(b"RIFF")
+                or head.startswith(b"GIF8")
+            ):
+                return None
+            return data, ctype or "image/png"
+        except Exception as exc:
+            log.warning("Аватар не скачался: %s", database.safe_reason(exc))
+            return None
+
+    def avatar_image_bytes(rid, kind, refresh=False):
+        """Bytes of one avatar picture from Roblox, with a fresh URL retry."""
+        now = time.time()
+        key = (int(rid), kind)
+        if not refresh:
+            with AVATAR_IMAGE_LOCK:
+                item = AVATAR_IMAGE_CACHE.get(key)
+                if item and item[0] > now:
+                    return item[1], item[2]
+        kinds = [kind, "avatar-headshot" if kind == "avatar" else "avatar"]
+        for index, current in enumerate(kinds):
+            size = (
+                roblox_api.AVATAR_SIZE
+                if current == "avatar"
+                else roblox_api.THUMBNAIL_SIZE
+            )
+            for attempt in range(2):
+                try:
+                    urls = api.get_thumbnails(
+                        [int(rid)],
+                        kind=current,
+                        size=size,
+                        refresh=bool(refresh or attempt > 0 or index > 0),
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Аватар %s не найден: %s",
+                        rid,
+                        database.safe_reason(exc),
+                    )
+                    urls = {}
+                url = urls.get(int(rid)) if isinstance(urls, dict) else None
+                if not url:
+                    break
+                got = download_avatar_image(url)
+                if got:
+                    data, ctype = got
+                    with AVATAR_IMAGE_LOCK:
+                        if len(AVATAR_IMAGE_CACHE) >= AVATAR_IMAGE_MAX:
+                            dead = [
+                                k for k, v in AVATAR_IMAGE_CACHE.items() if v[0] <= now
+                            ]
+                            for k in dead:
+                                AVATAR_IMAGE_CACHE.pop(k, None)
+                            if len(AVATAR_IMAGE_CACHE) >= AVATAR_IMAGE_MAX:
+                                AVATAR_IMAGE_CACHE.pop(next(iter(AVATAR_IMAGE_CACHE)))
+                        AVATAR_IMAGE_CACHE[key] = (
+                            now + AVATAR_IMAGE_TTL,
+                            data,
+                            ctype,
+                        )
+                    return data, ctype
+        return None
 
     def live_friends(user_id):
         """Cached rows plus live snapshot; equal parallel calls share one."""
@@ -879,13 +1027,41 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
 
     @app.get("/health")
     def health():
-        return jsonify(
-            {
-                "ok": True,
-                "service": "roblox-friends-tracker",
-                "storage": getattr(db, "name", "sqlite"),
-            }
-        )
+        # Tell the truth: a dead storage must fail the hosting health check.
+        db_ok = True
+        try:
+            db.ping()
+        except Exception as exc:
+            db_ok = False
+            log.warning("health: база недоступна: %s", database.safe_reason(exc))
+        payload = {
+            "ok": db_ok,
+            "service": "roblox-friends-tracker",
+            "storage": getattr(db, "name", "sqlite"),
+            "database": "ok" if db_ok else "unavailable",
+        }
+        return jsonify(payload), (200 if db_ok else 503)
+
+    @app.get("/avatar/<int:roblox_id>")
+    def avatar_proxy(roblox_id):
+        """Serve one avatar image through this server with a cache."""
+        kind = (request.args.get("kind") or "avatar-headshot").strip().lower()
+        if kind in ("full", "avatar"):
+            kind = "avatar"
+        else:
+            kind = "avatar-headshot"
+        name = (request.args.get("name") or "").strip()[:40]
+        refresh = (request.args.get("retry") or "") == "1"
+        got = avatar_image_bytes(int(roblox_id), kind, refresh=refresh)
+        if got:
+            data, ctype = got
+            resp = app.response_class(data, mimetype=ctype)
+            resp.headers["Cache-Control"] = f"public, max-age={AVATAR_IMAGE_TTL}"
+            return resp
+        svg = avatar_placeholder(name, roblox_id)
+        resp = app.response_class(svg, mimetype="image/svg+xml")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/favicon.ico")
     def favicon():

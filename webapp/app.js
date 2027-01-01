@@ -932,6 +932,28 @@ function isAbortError(err) {
 
 // Read JSON and give a clear message when the server is down
 // or sends HTML instead of JSON. A request gives up after 20 seconds.
+const inflightRequests = new Map();
+
+function abortRequest() {
+  const err = new Error("request aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+// One caller may cancel its own wait without canceling a shared request.
+function waitForRequest(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortRequest());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortRequest());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (err) => { signal.removeEventListener("abort", onAbort); reject(err); }
+    );
+  });
+}
+
 async function fetchJson(url, options) {
   const settings = options || {};
   const method = (settings.method || "GET").toUpperCase();
@@ -941,26 +963,35 @@ async function fetchJson(url, options) {
     const saved = apiCache.get(key);
     if (saved && Date.now() - saved.at < ttl) return saved.data;
   }
+  // Single flight: equal GET calls in one moment share one network request.
+  const shareKey = method === "GET" && !settings.force && key ? key : "";
+  if (shareKey && inflightRequests.has(shareKey)) {
+    return waitForRequest(inflightRequests.get(shareKey), settings.signal);
+  }
+  const promise = runJson(url, settings, method, ttl, key);
+  if (shareKey) {
+    inflightRequests.set(shareKey, promise);
+    const clear = () => {
+      if (inflightRequests.get(shareKey) === promise) inflightRequests.delete(shareKey);
+    };
+    promise.then(clear, clear);
+  }
+  return waitForRequest(promise, settings.signal);
+}
+
+async function runJson(url, settings, method, ttl, key) {
   const timeout = settings.timeout || 20000;
   let timer = null;
   let controller = null;
-  let signal = settings.signal;
-  const onAbort = () => {
-    if (controller) controller.abort();
-  };
+  let signal = undefined;
   if (typeof AbortController !== "undefined") {
     controller = new AbortController();
     timer = setTimeout(() => controller.abort(), timeout);
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    }
     signal = controller.signal;
   }
   const done = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (settings.signal) settings.signal.removeEventListener("abort", onAbort);
   };
   let res;
   try {
@@ -972,7 +1003,6 @@ async function fetchJson(url, options) {
     });
   } catch (err) {
     done();
-    if (settings.signal && settings.signal.aborted) throw err;
     if (err && err.name === "AbortError") throw new Error(t("server_timeout"));
     throw new Error(t("server_unreachable"));
   }
@@ -983,7 +1013,7 @@ async function fetchJson(url, options) {
     syncSession();
     await new Promise((resolve) => setTimeout(resolve, 600));
     syncSession();
-    return fetchJson(url, Object.assign({}, settings, { retried: true }));
+    return runJson(url, Object.assign({}, settings, { retried: true }), method, ttl, key);
   }
 
   let text;
@@ -991,7 +1021,6 @@ async function fetchJson(url, options) {
     text = await res.text();
   } catch (err) {
     done();
-    if (settings.signal && settings.signal.aborted) throw err;
     if (err && err.name === "AbortError") throw new Error(t("server_timeout"));
     throw new Error(t("server_unreachable"));
   }
@@ -1206,6 +1235,96 @@ function escapeHtml(text) {
   }[ch]));
 }
 
+/* ---------- avatars: proxy, fallback chain and SVG initials ---------- */
+
+function avatarInitials(name) {
+  const clean = String(name || "").replace(/[^0-9A-Za-zА-Яа-яЁё ]+/g, " ").trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (!words.length) return "RF";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function avatarPlaceholder(name) {
+  const letters = avatarInitials(name);
+  let hue = 0;
+  for (let i = 0; i < letters.length; i += 1) hue += letters.charCodeAt(i) * (i + 3);
+  hue = hue % 360;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0" stop-color="hsl(' + hue + ',52%,42%)"/>' +
+        '<stop offset="1" stop-color="hsl(' + ((hue + 40) % 360) + ',58%,26%)"/>' +
+      '</linearGradient></defs>' +
+      '<rect width="160" height="160" rx="28" fill="url(#g)"/>' +
+      '<text x="80" y="101" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" ' +
+      'font-size="62" font-weight="700" fill="#ffffff">' + letters + '</text>' +
+    '</svg>';
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+function avatarProxyUrl(id, kind, name, retry) {
+  if (!id) return avatarPlaceholder(name);
+  const useKind = kind === "avatar" ? "avatar" : "avatar-headshot";
+  const query = "kind=" + useKind +
+    "&name=" + encodeURIComponent(name || "") +
+    (retry ? "&retry=1" : "");
+  return "/avatar/" + encodeURIComponent(id) + "?" + query;
+}
+
+function avatarTag(id, name, kind, className) {
+  const cls = className || "avatar";
+  const useKind = kind === "avatar" ? "avatar" : "avatar-headshot";
+  return '<img class="' + cls + '" alt="" loading="lazy" src="' +
+    escapeHtml(id ? avatarProxyUrl(id, useKind, name) : avatarPlaceholder(name)) + '" ' +
+    'data-avatar-id="' + escapeHtml(id || "") + '" ' +
+    'data-avatar-name="' + escapeHtml(name || "") + '" ' +
+    'data-avatar-kind="' + useKind + '" ' +
+    'data-avatar-step="0" onerror="avatarFallback(this)" />';
+}
+
+// One error: try the other Roblox size with a fresh URL. Then the SVG.
+function avatarFallback(img) {
+  if (!img) return;
+  const id = img.getAttribute("data-avatar-id") || "";
+  const name = img.getAttribute("data-avatar-name") || "";
+  const kind = img.getAttribute("data-avatar-kind") === "avatar" ? "avatar" : "avatar-headshot";
+  const step = Number(img.getAttribute("data-avatar-step") || "0");
+  if (id && step < 1) {
+    const alt = kind === "avatar" ? "avatar-headshot" : "avatar";
+    img.setAttribute("data-avatar-step", "1");
+    img.setAttribute("data-avatar-kind", alt);
+    img.src = avatarProxyUrl(id, alt, name, true);
+    return;
+  }
+  img.onerror = null;
+  img.removeAttribute("onerror");
+  img.classList.add("avatar-fallback");
+  img.src = avatarPlaceholder(name);
+}
+
+function setAvatarSource(img, id, name, kind) {
+  if (!img) return;
+  const useKind = kind === "avatar" ? "avatar" : "avatar-headshot";
+  img.setAttribute("data-avatar-id", id || "");
+  img.setAttribute("data-avatar-name", name || "");
+  img.setAttribute("data-avatar-kind", useKind);
+  img.setAttribute("data-avatar-step", "0");
+  img.onerror = function () { avatarFallback(img); };
+  img.src = id ? avatarProxyUrl(id, useKind, name) : avatarPlaceholder(name);
+}
+
+function miniAvatar(row) {
+  if (!row) return "";
+  if (row.roblox_id) return avatarTag(row.roblox_id, row.username, "avatar-headshot", "mini-avatar");
+  if (row.avatar) {
+    return '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) +
+      '" data-avatar-id="" data-avatar-name="' + escapeHtml(row.username || "") +
+      '" onerror="avatarFallback(this)" />';
+  }
+  return "";
+}
+
 function visibleFriends() {
   return allFriends.filter((friend) => {
     if (filterMode === "online" && friend.status !== "online") return false;
@@ -1231,7 +1350,7 @@ function renderList() {
     const card = document.createElement("article");
     card.className = "card";
     card.innerHTML =
-      '<img class="avatar" alt="" src="' + escapeHtml(friend.avatar || "") + '" />' +
+      avatarTag(friend.roblox_id, friend.username || friend.display_name, "avatar-headshot", "avatar") +
       '<div class="card-info">' +
         '<div class="card-name"></div>' +
         '<div class="card-game"></div>' +
@@ -1404,15 +1523,23 @@ async function findFriend() {
 }
 
 function avatarBlock(friend) {
+  const rid = friend.roblox_id;
   const full = friend.avatar_full || "";
   const head = friend.avatar_headshot || friend.avatar_full || "";
-  if (!full && !head) return "";
+  if (!rid && !full && !head) return "";
   const startHead = !full;
+  const startKind = startHead ? "avatar-headshot" : "avatar";
+  const src = rid
+    ? avatarProxyUrl(rid, startKind, friend.username)
+    : (startHead ? head : full);
   return (
     '<div class="avatar-box">' +
-      '<img id="hero-img" class="hero-img" alt="Avatar" src="' +
-        escapeHtml(startHead ? head : full) + '" />' +
-      (full && head
+      '<img id="hero-img" class="hero-img" alt="Avatar" src="' + escapeHtml(src) + '" ' +
+        'data-avatar-id="' + escapeHtml(rid || "") + '" ' +
+        'data-avatar-name="' + escapeHtml(friend.username || "") + '" ' +
+        'data-avatar-kind="' + startKind + '" ' +
+        'data-avatar-step="0" onerror="avatarFallback(this)" />' +
+      (rid || (full && head)
         ? '<div class="avatar-toggle">' +
             '<button type="button" class="chip toggle' + (startHead ? "" : " active") + '" data-kind="full">' + t("full_body") + '</button>' +
             '<button type="button" class="chip toggle' + (startHead ? " active" : "") + '" data-kind="head">' + t("headshot") + '</button>' +
@@ -1548,7 +1675,7 @@ function renderFriend(friend) {
 
   const badgeHtml = (friend.badges || []).map((badge) =>
     '<div class="badge-card">' +
-      (badge.icon ? '<img class="badge-icon" alt="" src="' + escapeHtml(badge.icon) + '" />' : "") +
+      (badge.icon ? '<img class="badge-icon" alt="" src="' + escapeHtml(badge.icon) + '" onerror="this.style.display=&quot;none&quot;" />' : "") +
       '<div><div class="badge-name">' + escapeHtml(badge.name || "") + "</div>" +
       (badge.awarded ? '<div class="muted small">' + escapeHtml(badge.awarded) + "</div>" : "") +
       "</div></div>"
@@ -1729,14 +1856,18 @@ function renderFriend(friend) {
   // Avatar view switcher: full body or headshot.
   const img = el("hero-img");
   if (img) {
-    const sources = {
-      full: friend.avatar_full || friend.avatar_headshot || "",
-      head: friend.avatar_headshot || friend.avatar_full || "",
-    };
     el("detail-body").querySelectorAll(".toggle").forEach((button) => {
       button.addEventListener("click", () => {
-        const kind = button.dataset.kind;
-        img.src = sources[kind] || "";
+        const kind = button.dataset.kind === "full" ? "avatar" : "avatar-headshot";
+        if (friend.roblox_id) {
+          setAvatarSource(img, friend.roblox_id, friend.username, kind);
+        } else {
+          const sources = {
+            avatar: friend.avatar_full || friend.avatar_headshot || "",
+            "avatar-headshot": friend.avatar_headshot || friend.avatar_full || "",
+          };
+          img.src = sources[kind] || avatarPlaceholder(friend.username);
+        }
         el("detail-body").querySelectorAll(".toggle").forEach((node) => {
           node.classList.toggle("active", node === button);
         });
@@ -1821,8 +1952,9 @@ function paintInspector(friend) {
   box.innerHTML =
     '<svg class="inspector-lines" aria-hidden="true"></svg>' +
     '<div class="inspector-cards">' + cards + "</div>" +
-    '<div class="inspector-stage"><img class="inspector-avatar" alt="" src="' +
-      escapeHtml(friend.avatar_full || friend.avatar_headshot || "") + '" /></div>';
+    '<div class="inspector-stage">' +
+      avatarTag(friend.roblox_id, friend.username, "avatar", "inspector-avatar") +
+    '</div>';
 
   const svg = box.querySelector(".inspector-lines");
   const avatar = box.querySelector(".inspector-avatar");
@@ -2028,9 +2160,7 @@ function heatmapBlock(heat) {
 function streaksBlock(streaks) {
   const rows = asArray(streaks).map((row) =>
     '<div class="row"><span>' +
-      (row.avatar
-        ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />'
-        : "") +
+      miniAvatar(row) +
       escapeHtml(row.username || "") +
     "</span><b>" + escapeHtml(row.days_text) + "</b></div>"
   ).join("");
@@ -2077,9 +2207,7 @@ function switchesBlock(switches) {
   const rows = asArray(switches).map((row) =>
     '<div class="switch-row">' +
       '<div class="row"><span>' +
-        (row.avatar
-          ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />'
-          : "") +
+        miniAvatar(row) +
         escapeHtml(row.username || "") +
       "</span><b>" + t("switches", { count: fmt(row.count) }) + "</b></div>" +
       '<div class="muted small">' + escapeHtml(asArray(row.games).join(" → ")) + "</div>" +
@@ -2119,7 +2247,7 @@ function renderStats(data) {
 
   const active = asArray(data.active_friends).map((row) =>
     '<div class="row"><span>' +
-      (row.avatar ? '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) + '" />' : "") +
+      miniAvatar(row) +
       escapeHtml(row.username || "") + "</span><b>" + escapeHtml(row.duration) + "</b></div>"
   ).join("");
 
