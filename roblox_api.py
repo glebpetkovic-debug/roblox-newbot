@@ -2007,32 +2007,44 @@ class RobloxAPI:
         if not missing:
             return urls
         ids = missing
-        try:
-            data = self._request(
-                "GET",
-                f"{THUMBNAILS_URL}/v1/users/{kind}",
-                params={
-                    "userIds": ",".join(str(i) for i in ids),
-                    "size": size,
-                    "format": "Png",
-                    "isCircular": "false",
-                },
-            )
-        except RobloxAPIError as exc:
-            log.warning("Thumbnail lookup failed: %s", exc)
-            return urls
-        for item in data.get("data") or []:
-            if not isinstance(item, dict):
-                continue
+        # Roblox often answers Pending on the first look. Ask once more and
+        # never store a pending, blocked or empty answer in the cache.
+        bad_states = {"pending", "blocked", "error"}
+        for attempt in range(2):
+            batch = [rid for rid in ids if rid not in urls]
+            if not batch:
+                break
+            if attempt:
+                self.sleep(0.5)
             try:
-                target = int(item["targetId"])
-                image = item.get("imageUrl")
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not image:
-                continue
-            urls[target] = image
-            self._cache_put(("thumb", kind, size, target), image, MEDIA_CACHE_SECONDS)
+                data = self._request(
+                    "GET",
+                    f"{THUMBNAILS_URL}/v1/users/{kind}",
+                    params={
+                        "userIds": ",".join(str(i) for i in batch),
+                        "size": size,
+                        "format": "Png",
+                        "isCircular": "false",
+                    },
+                )
+            except RobloxAPIError as exc:
+                log.warning("Thumbnail lookup failed: %s", exc)
+                break
+            for item in data.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    target = int(item["targetId"])
+                    image = item.get("imageUrl") or ""
+                except (KeyError, TypeError, ValueError):
+                    continue
+                state = str(item.get("state") or "").strip().lower()
+                if not image or state in bad_states:
+                    continue
+                urls[target] = image
+                self._cache_put(
+                    ("thumb", kind, size, target), image, MEDIA_CACHE_SECONDS
+                )
         return urls
 
     def get_avatars(self, roblox_id):

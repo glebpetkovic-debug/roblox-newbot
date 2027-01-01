@@ -251,6 +251,7 @@ def friend_json(row, snapshot, avatar=None, session=None, squad_size=0):
     squad_size = int(squad_size or 0)
     return {
         "roblox_id": rid,
+        "userId": rid,
         "username": row.get("username"),
         "display_name": row.get("username"),
         "status": status,
@@ -761,7 +762,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                     urls = {}
                 url = urls.get(int(rid)) if isinstance(urls, dict) else None
                 if not url:
-                    break
+                    # Pending or empty: the next attempt asks for a fresh URL.
+                    continue
                 got = download_avatar_image(url)
                 if got:
                     data, ctype = got
