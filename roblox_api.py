@@ -1987,21 +1987,29 @@ class RobloxAPI:
             "off_sale": off_sale,
         }
 
-    def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE, refresh=False):
+    def get_thumbnails(self, roblox_ids, kind="avatar", size=AVATAR_SIZE, refresh=False, diag=None):
         """Return {roblox_id: image_url} for 'avatar' or 'avatar-headshot'.
 
         refresh=True skips the cached URL, so a 404 or a broken image can get
-        a fresh link from Roblox.
+        a fresh link from Roblox. diag, when given, is filled with one short
+        reason per userId: the Roblox state or why no URL came back.
         """
         ids = [int(i) for i in roblox_ids]
         if not ids:
             return {}
+        if diag is not None:
+            try:
+                diag.clear()
+            except AttributeError:
+                pass
         urls = {}
         missing = []
         for rid in ids:
             cached = None if refresh else self._cache_get(("thumb", kind, size, rid))
             if cached:
                 urls[rid] = cached
+                if diag is not None:
+                    diag[rid] = "Completed (cache)"
             else:
                 missing.append(rid)
         if not missing:
@@ -2010,6 +2018,7 @@ class RobloxAPI:
         # Roblox often answers Pending on the first look. Ask once more and
         # never store a pending, blocked or empty answer in the cache.
         bad_states = {"pending", "blocked", "error"}
+        last_state = {rid: "нет ответа" for rid in ids}
         for attempt in range(2):
             batch = [rid for rid in ids if rid not in urls]
             if not batch:
@@ -2029,7 +2038,10 @@ class RobloxAPI:
                 )
             except RobloxAPIError as exc:
                 log.warning("Thumbnail lookup failed: %s", exc)
+                for rid in batch:
+                    last_state[rid] = f"ошибка запроса: {exc}"
                 break
+            seen = set()
             for item in data.get("data") or []:
                 if not isinstance(item, dict):
                     continue
@@ -2038,13 +2050,31 @@ class RobloxAPI:
                     image = item.get("imageUrl") or ""
                 except (KeyError, TypeError, ValueError):
                     continue
+                if target not in batch:
+                    continue
+                seen.add(target)
                 state = str(item.get("state") or "").strip().lower()
                 if not image or state in bad_states:
+                    last_state[target] = (
+                        f"state={state or 'empty'}, imageUrl="
+                        f"{'пустой' if not image else 'есть'}"
+                    )
                     continue
                 urls[target] = image
                 self._cache_put(
                     ("thumb", kind, size, target), image, MEDIA_CACHE_SECONDS
                 )
+                if diag is not None:
+                    diag[target] = "Completed"
+            for rid in batch:
+                if rid not in seen and rid not in urls:
+                    last_state[rid] = "Roblox не вернул строку для userId"
+            if all(rid in urls for rid in ids):
+                break
+        if diag is not None:
+            for rid in ids:
+                if rid not in urls:
+                    diag[rid] = last_state.get(rid) or "нет ответа"
         return urls
 
     def get_avatars(self, roblox_id):

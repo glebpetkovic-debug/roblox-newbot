@@ -1245,6 +1245,7 @@ const AVATAR_RETRY_TIMEOUT = 4000;
 const AVATAR_RETRY_DELAYS = [0, 1800, 4000, 8000];
 let avatarRetryToken = 0;
 let avatarRetryTimer = 0;
+let avatarListVersion = 0;
 
 function avatarCacheKey(id, kind) {
   return String(id) + ":" + (kind === "avatar" ? "avatar" : "avatar-headshot");
@@ -1306,6 +1307,7 @@ function avatarTag(id, name, kind, className) {
     'data-avatar-id="' + escapeHtml(id || "") + '" ' +
     'data-avatar-name="' + escapeHtml(name || "") + '" ' +
     'data-avatar-kind="' + useKind + '" ' +
+    'data-avatar-token="' + avatarListVersion + '" ' +
     'data-avatar-ready="' + ready + '" ' +
     'data-avatar-step="0" onerror="avatarFallback(this)" />';
 }
@@ -1321,6 +1323,7 @@ function avatarFallback(img) {
     const alt = kind === "avatar" ? "avatar-headshot" : "avatar";
     img.setAttribute("data-avatar-step", "1");
     img.setAttribute("data-avatar-kind", alt);
+    img.setAttribute("data-avatar-ready", "0");
     img.src = avatarProxyUrl(id, alt, name, true);
     return;
   }
@@ -1333,8 +1336,9 @@ function avatarFallback(img) {
 }
 
 // One request per (player, kind): parallel cards share the same fetch.
+// Resolves { blob, state } where state is ok, blocked, pending, missing or error.
 function retryAvatarImage(id, name, kind) {
-  if (!id) return Promise.resolve(null);
+  if (!id) return Promise.resolve({ blob: null, state: "missing" });
   const useKind = kind === "avatar" ? "avatar" : "avatar-headshot";
   const key = avatarCacheKey(id, useKind);
   const running = avatarRetryInflight.get(key);
@@ -1347,13 +1351,20 @@ function retryAvatarImage(id, name, kind) {
     credentials: "same-origin",
   })
     .then((resp) => {
-      if (!resp || !resp.ok) return null;
+      if (!resp) return { blob: null, state: "error" };
+      const state = String(resp.headers.get("x-avatar-state") || "").toLowerCase();
+      if (!resp.ok) return { blob: null, state: state || "error" };
       const type = String(resp.headers.get("content-type") || "").toLowerCase();
       // The proxy answers with an SVG placeholder while Roblox has no frame.
-      if (!type.startsWith("image/") || type.includes("svg")) return null;
-      return resp.blob();
+      if (!type.startsWith("image/") || type.includes("svg")) {
+        return { blob: null, state: state || "missing" };
+      }
+      return resp.blob().then(
+        (blob) => ({ blob: blob, state: "ok" }),
+        () => ({ blob: null, state: "error" })
+      );
     })
-    .catch(() => null)
+    .catch(() => ({ blob: null, state: "error" }))
     .finally(() => {
       clearTimeout(timer);
       avatarRetryInflight.delete(key);
@@ -1383,27 +1394,50 @@ function applyAvatarBlob(img, id, name, kind, blob) {
 }
 
 // Quiet background retry for cards that still show the initials.
+// The load is bound to one render token, has a per-friend attempt limit and
+// stops early when Roblox reports the thumbnail as blocked.
 function refreshFriendAvatars() {
   clearTimeout(avatarRetryTimer);
   const token = (avatarRetryToken += 1);
+  const renderToken = String(avatarListVersion);
   if (!friendList) return;
+  const attempts = new Map();
+  const blocked = new Set();
+  const imgKind = (img) =>
+    img.getAttribute("data-avatar-kind") === "avatar" ? "avatar" : "avatar-headshot";
   const pending = () => Array.from(friendList.querySelectorAll("img[data-avatar-id]")).filter((img) => {
     const id = img.getAttribute("data-avatar-id");
     if (!id) return false;
-    const kind = img.getAttribute("data-avatar-kind") === "avatar" ? "avatar" : "avatar-headshot";
+    if (String(img.getAttribute("data-avatar-token") || "") !== renderToken) return false;
+    const kind = imgKind(img);
+    const key = avatarCacheKey(id, kind);
+    if (blocked.has(key)) return false;
+    if ((attempts.get(key) || 0) >= AVATAR_RETRY_DELAYS.length) return false;
     return img.getAttribute("data-avatar-ready") !== "1" && !avatarIsFresh(id, kind);
   });
   const round = (index) => {
     if (token !== avatarRetryToken) return;
     const targets = pending();
     if (!targets.length) return;
+    targets.forEach((img) => {
+      const key = avatarCacheKey(img.getAttribute("data-avatar-id") || "", imgKind(img));
+      attempts.set(key, (attempts.get(key) || 0) + 1);
+    });
     Promise.all(targets.map((img) => {
       const id = img.getAttribute("data-avatar-id") || "";
       const name = img.getAttribute("data-avatar-name") || "";
-      const kind = img.getAttribute("data-avatar-kind") === "avatar" ? "avatar" : "avatar-headshot";
-      return retryAvatarImage(id, name, kind).then((blob) => {
-        if (!blob || token !== avatarRetryToken) return;
-        applyAvatarBlob(img, id, name, kind, blob);
+      const kind = imgKind(img);
+      const key = avatarCacheKey(id, kind);
+      return retryAvatarImage(id, name, kind).then((result) => {
+        if (!result || token !== avatarRetryToken) return;
+        if (!img.isConnected) return;
+        if (String(img.getAttribute("data-avatar-token") || "") !== renderToken) return;
+        // A blocked frame is permanent for now: wait for the next list render.
+        if (result.state === "blocked") {
+          blocked.add(key);
+          return;
+        }
+        if (result.blob) applyAvatarBlob(img, id, name, kind, result.blob);
       });
     })).finally(() => {
       if (token !== avatarRetryToken) return;
@@ -1422,14 +1456,18 @@ function setAvatarSource(img, id, name, kind) {
   img.setAttribute("data-avatar-id", id || "");
   img.setAttribute("data-avatar-name", name || "");
   img.setAttribute("data-avatar-kind", useKind);
+  img.setAttribute("data-avatar-token", String(avatarListVersion));
+  img.setAttribute("data-avatar-ready", id && avatarIsFresh(id, useKind) ? "1" : "0");
   img.setAttribute("data-avatar-step", "0");
+  img.classList.remove("avatar-fallback");
   img.onerror = function () { avatarFallback(img); };
   img.src = id ? avatarProxyUrl(id, useKind, name) : avatarPlaceholder(name);
 }
 
 function miniAvatar(row) {
   if (!row) return "";
-  if (row.roblox_id) return avatarTag(row.roblox_id, row.username, "avatar-headshot", "mini-avatar");
+  const rid = row.roblox_id || row.userId || row.user_id;
+  if (rid) return avatarTag(rid, row.username, "avatar-headshot", "mini-avatar");
   if (row.avatar) {
     return '<img class="mini-avatar" alt="" src="' + escapeHtml(row.avatar) +
       '" data-avatar-id="" data-avatar-name="' + escapeHtml(row.username || "") +
@@ -1450,6 +1488,7 @@ function visibleFriends() {
 }
 
 function renderList() {
+  avatarListVersion += 1;
   const list = visibleFriends();
   friendList.innerHTML = "";
   const total = allFriends.length;
@@ -1516,6 +1555,7 @@ function renderList() {
     card.addEventListener("click", () => openDetail(friend.roblox_id));
     friendList.appendChild(card);
   });
+  refreshFriendAvatars();
 }
 
 let lastFriendsJson = "";
@@ -1545,14 +1585,23 @@ async function loadFriends(options) {
     const serialized = JSON.stringify(data && data.friends);
     if (silent && serialized === lastFriendsJson) return;
     lastFriendsJson = serialized;
-    // Keep roblox_id stable on every list refresh, also if only userId came.
+    // Keep roblox_id and userId stable on every list refresh, also if only
+    // one of them came. A working avatar is never replaced by an empty one.
+    const previous = new Map();
+    asArray(allFriends).forEach((friend) => {
+      if (!friend || typeof friend !== "object") return;
+      const key = friend.roblox_id || friend.userId || friend.user_id;
+      if (key) previous.set(String(key), friend);
+    });
     allFriends = asArray(data && data.friends).map((friend) => {
       if (!friend || typeof friend !== "object") return friend;
       const rid = friend.roblox_id || friend.userId || friend.user_id;
-      return Object.assign({}, friend, { roblox_id: rid });
+      const old = rid ? previous.get(String(rid)) : null;
+      const avatar = friend.avatar || (old && old.avatar) || null;
+      const uid = friend.userId != null && friend.userId !== "" ? friend.userId : rid;
+      return Object.assign({}, friend, { roblox_id: rid, userId: uid, avatar: avatar });
     });
     renderList();
-    refreshFriendAvatars();
   } catch (err) {
     if (isAbortError(err) || signal && signal.aborted) return;
     if (silent) return;

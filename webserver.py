@@ -622,8 +622,22 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             log.warning("Owner notice failed: %s", database.safe_reason(exc))
             return False
 
+    def thumb_lookup(ids, kind, size, refresh=False, diag=None):
+        """api.get_thumbnails with a safe fallback for older test doubles."""
+        try:
+            return api.get_thumbnails(
+                ids, kind=kind, size=size, refresh=refresh, diag=diag
+            )
+        except TypeError:
+            try:
+                return api.get_thumbnails(
+                    ids, kind=kind, size=size, refresh=refresh
+                )
+            except TypeError:
+                return api.get_thumbnails(ids, kind=kind, size=size)
+
     def avatars_for(ids):
-        """{roblox_id: avatar url}. A failed Roblox call gives empty urls."""
+        """{roblox_id: avatar url}. A failed Roblox call keeps the last link."""
         ids = [int(rid) for rid in ids]
         now = time.time()
         missing = []
@@ -633,8 +647,10 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 missing.append(rid)
         if missing:
             try:
-                urls = api.get_thumbnails(
-                    missing, kind="avatar-headshot", size=roblox_api.THUMBNAIL_SIZE
+                urls = thumb_lookup(
+                    missing,
+                    "avatar-headshot",
+                    roblox_api.THUMBNAIL_SIZE,
                 )
             except Exception as exc:
                 # 429 or a 5xx from Roblox must not break a whole screen.
@@ -648,11 +664,14 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 urls = {}
             for rid in missing:
                 url = urls.get(rid)
+                old = AVATAR_CACHE.get(rid)
+                stale = old[1] if old and old[1] else None
                 if url:
                     AVATAR_CACHE[rid] = (now + AVATAR_CACHE_TTL, url)
                 else:
-                    # A missing URL is retried soon, not kept forever.
-                    AVATAR_CACHE[rid] = (now + AVATAR_MISS_TTL, None)
+                    # Never wipe a working link with an empty one. A miss is
+                    # retried soon, not kept forever.
+                    AVATAR_CACHE[rid] = (now + AVATAR_MISS_TTL, stale)
             while len(AVATAR_CACHE) > CACHE_SIZE:
                 AVATAR_CACHE.pop(next(iter(AVATAR_CACHE)))
         result = {}
@@ -705,7 +724,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             resp = session.get(
                 url,
                 timeout=timeout,
-                headers={"Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8"},
+                headers={"Accept": "image/png,image/jpeg,image/webp,image/*;q=0.8"},
             )
             if resp.status_code != 200:
                 return None
@@ -722,6 +741,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 or head.startswith(b"\xff\xd8\xff")
                 or head.startswith(b"RIFF")
                 or head.startswith(b"GIF8")
+                or head[4:8] == b"ftyp"
             ):
                 return None
             return data, ctype or "image/png"
@@ -730,15 +750,20 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
             return None
 
     def avatar_image_bytes(rid, kind, refresh=False):
-        """Bytes of one avatar picture from Roblox, with a fresh URL retry."""
+        """(bytes, content_type, state) of one avatar picture from Roblox.
+
+        Empty, pending and blocked answers are never stored as an image.
+        state is 'ok', 'blocked', 'pending', 'error' or 'missing'.
+        """
         now = time.time()
         key = (int(rid), kind)
         if not refresh:
             with AVATAR_IMAGE_LOCK:
                 item = AVATAR_IMAGE_CACHE.get(key)
                 if item and item[0] > now:
-                    return item[1], item[2]
+                    return item[1], item[2], "ok"
         kinds = [kind, "avatar-headshot" if kind == "avatar" else "avatar"]
+        reason = "Roblox не вернул превью"
         for index, current in enumerate(kinds):
             size = (
                 roblox_api.AVATAR_SIZE
@@ -746,23 +771,26 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 else roblox_api.THUMBNAIL_SIZE
             )
             for attempt in range(2):
+                diag = {}
                 try:
-                    urls = api.get_thumbnails(
+                    urls = thumb_lookup(
                         [int(rid)],
-                        kind=current,
-                        size=size,
+                        current,
+                        size,
                         refresh=bool(refresh or attempt > 0 or index > 0),
+                        diag=diag,
                     )
                 except Exception as exc:
-                    log.warning(
-                        "Аватар %s не найден: %s",
-                        rid,
-                        database.safe_reason(exc),
-                    )
+                    reason = f"ошибка запроса: {database.safe_reason(exc)}"
                     urls = {}
                 url = urls.get(int(rid)) if isinstance(urls, dict) else None
                 if not url:
-                    # Pending or empty: the next attempt asks for a fresh URL.
+                    # Pending, blocked or empty: the next attempt asks for a
+                    # fresh URL, never a cached empty answer.
+                    detail = str(diag.get(int(rid)) or "пустой ответ")
+                    reason = (
+                        f"{detail} (kind={current}, size={size})"
+                    )
                     continue
                 got = download_avatar_image(url)
                 if got:
@@ -781,8 +809,20 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                             data,
                             ctype,
                         )
-                    return data, ctype
-        return None
+                    return data, ctype, "ok"
+                reason = f"CDN не отдал картинку (kind={current}, size={size})"
+        low = reason.lower()
+        if "blocked" in low:
+            state = "blocked"
+        elif "pending" in low:
+            state = "pending"
+        elif "ошибка" in low or "error" in low:
+            state = "error"
+        else:
+            state = "missing"
+        # One short line per userId: what Roblox answered, no cookie or token.
+        log.warning("Аватар %s не отдан: %s", rid, reason)
+        return None, None, state
 
     def live_friends(user_id):
         """Cached rows plus live snapshot; equal parallel calls share one."""
@@ -1053,16 +1093,26 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         else:
             kind = "avatar-headshot"
         name = (request.args.get("name") or "").strip()[:40]
-        refresh = (request.args.get("retry") or "") == "1"
-        got = avatar_image_bytes(int(roblox_id), kind, refresh=refresh)
-        if got:
-            data, ctype = got
+        # retry=1, refresh=1 and bypass=1 all skip the byte cache and ask
+        # Roblox for a fresh thumbnail URL.
+        refresh = any(
+            (request.args.get(key) or "") == "1"
+            for key in ("retry", "refresh", "bypass")
+        )
+        data, ctype, state = avatar_image_bytes(
+            int(roblox_id), kind, refresh=refresh
+        )
+        if data:
             resp = app.response_class(data, mimetype=ctype)
             resp.headers["Cache-Control"] = f"public, max-age={AVATAR_IMAGE_TTL}"
+            resp.headers["X-Avatar-State"] = "ok"
+            resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
             return resp
         svg = avatar_placeholder(name, roblox_id)
         resp = app.response_class(svg, mimetype="image/svg+xml")
         resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Avatar-State"] = state or "missing"
+        resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
         return resp
 
     @app.get("/favicon.ico")
