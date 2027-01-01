@@ -39,8 +39,8 @@ log = logging.getLogger("tracker.db")
 DEFAULT_INTERVAL = 300  # seconds
 # How long the bot waits for the nickname after "Add friend".
 PENDING_INPUT_TTL = 30 * 60
-# Keep the action log small on Neon Free: only the newest rows stay.
-AUDIT_MAX_ROWS = 1000
+# Keep the action log bounded without cutting the visible history short.
+AUDIT_MAX_ROWS = 5000
 
 
 class DatabaseError(RuntimeError):
@@ -340,6 +340,7 @@ BIGINT_COLUMNS = (
     ("friends", "last_playing"),
     ("friends", "last_max_players"),
     ("settings", "user_id"),
+    ("status_history", "id"),
     ("status_history", "roblox_id"),
     ("status_history", "place_id"),
     ("avatar_sets", "roblox_id"),
@@ -353,14 +354,19 @@ BIGINT_COLUMNS = (
     ("place_watchers", "place_id"),
     ("place_snapshots", "place_id"),
     ("place_snapshots", "universe_id"),
+    ("place_events", "id"),
     ("place_events", "user_id"),
     ("place_events", "place_id"),
+    ("asset_prices", "asset_id"),
     ("user_games", "user_id"),
     ("user_games", "place_id"),
     ("user_games", "roblox_id"),
     ("user_games", "universe_id"),
+    ("audit_events", "id"),
     ("audit_events", "user_id"),
+    ("reports", "id"),
     ("reports", "user_id"),
+    ("worker_status", "ticks"),
 )
 
 # Columns added after the first release. Old databases get them here.
@@ -759,7 +765,21 @@ class TrackerDB:
         return self
 
     def _migrate(self, con):
+        is_postgres = self.backend.name == "postgres"
         for table, column, kind in MIGRATIONS:
+            if is_postgres:
+                # Neon PostgreSQL supports IF NOT EXISTS, so the migration
+                # is safe even when two starts run at the same time.
+                try:
+                    con.execute(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "
+                        f"{column} {kind}"
+                    )
+                except Exception as exc:
+                    log_traceback(
+                        f"Не могу добавить колонку {table}.{column}", exc
+                    )
+                continue
             try:
                 names = self.backend.table_columns(con, table)
             except Exception:
@@ -1719,14 +1739,25 @@ class TrackerDB:
         if not body:
             raise DatabaseError("the complaint text is empty")
         stamp = now_iso()
+        values = (int(user_id), username, body[:4000], screen, page, stamp)
         with self._connect() as con:
-            result = con.execute(
-                "INSERT INTO reports "
-                "(user_id, username, text, screen, page, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (int(user_id), username, body[:4000], screen, page, stamp),
-            )
-            new_id = getattr(result, "lastrowid", None)
+            if self.backend.name == "postgres":
+                result = con.execute(
+                    "INSERT INTO reports "
+                    "(user_id, username, text, screen, page, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                    values,
+                )
+                row = result.fetchone()
+                new_id = int(row["id"]) if row else None
+            else:
+                result = con.execute(
+                    "INSERT INTO reports "
+                    "(user_id, username, text, screen, page, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    values,
+                )
+                new_id = getattr(result, "lastrowid", None)
         return new_id
 
     def get_reports(self, limit=50):

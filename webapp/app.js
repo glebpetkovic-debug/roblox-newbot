@@ -79,7 +79,7 @@ const I18N = {
     games_empty: "No games found. Try another word.",
     games_api_error: "Roblox did not give the game list. This is an API error. Try again.",
     games_mapped: "Roblox search: {query}",
-    games_play: "Play",
+    games_play: "Join Game",
     games_find_server: "Find an empty server",
     games_share: "Share",
     games_history: "Recent searches:",
@@ -385,7 +385,7 @@ const I18N = {
     games_empty: "Игры не найдены. Попробуйте другое слово.",
     games_api_error: "Roblox не отдал список игр. Это ошибка API. Повторите попытку.",
     games_mapped: "Запрос в Roblox: {query}",
-    games_play: "Играть",
+    games_play: "Войти в игру",
     games_find_server: "Найти пустой сервер",
     games_share: "Поделиться",
     games_history: "Недавние запросы:",
@@ -945,18 +945,22 @@ async function fetchJson(url, options) {
   let timer = null;
   let controller = null;
   let signal = settings.signal;
+  const onAbort = () => {
+    if (controller) controller.abort();
+  };
   if (typeof AbortController !== "undefined") {
     controller = new AbortController();
     timer = setTimeout(() => controller.abort(), timeout);
     if (signal) {
       if (signal.aborted) controller.abort();
-      else signal.addEventListener("abort", () => controller.abort(), { once: true });
+      else signal.addEventListener("abort", onAbort, { once: true });
     }
     signal = controller.signal;
   }
   const done = () => {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (settings.signal) settings.signal.removeEventListener("abort", onAbort);
   };
   let res;
   try {
@@ -1013,10 +1017,8 @@ async function fetchJson(url, options) {
 }
 
 // Every action of the chat goes into audit_events for the Admin feed.
-// Technical tab views stay out: they would write a row on every tap.
 function logClick(action, meta) {
   if (!userId && !initData) return;
-  if (String(action || "").startsWith("view_")) return;
   try {
     fetchJson("/api/audit", {
       method: "POST",
@@ -1080,6 +1082,7 @@ function switchView(view) {
   cancelAllRequests(view === "stats" ? "stats" : view);
   currentView = view;
   haptic("light");
+  logClick("view_" + view, { tab: view });
   backBtn.classList.add("hidden");
   detailView.classList.add("hidden");
   friendsView.classList.toggle("hidden", view !== "friends");
@@ -1766,6 +1769,7 @@ async function loadFriend(id, options) {
     currentId = id;
     const data = await fetchJson(apiUrl("/api/friend/" + encodeURIComponent(id)), {
       signal: signal,
+      force: !!(options && options.force),
       ttl: 10000,
     });
     const serialized = JSON.stringify(data);
@@ -2428,8 +2432,10 @@ setInterval(tickWatchTimers, 1000);
 async function loadAvatarAlerts() {
   const box = el("avatar-alerts");
   if (!box || (!userId && !initData)) return;
+  const signal = beginRequest("avatarAlerts");
   try {
-    const data = await fetchJson(apiUrl("/api/settings"));
+    const data = await fetchJson(apiUrl("/api/settings"), { signal: signal });
+    if (signal && signal.aborted) return;
     box.checked = data.avatar_alerts !== false;
   } catch (err) {
     // The switch keeps its last value when the server is not reachable.
@@ -2457,9 +2463,13 @@ if (avatarAlertsInput) {
 
 async function loadPlaceWatch() {
   if (!userId && !initData) return;
+  const signal = beginRequest("placeWatch");
   try {
-    renderPlaceWatch(await fetchJson(apiUrl("/api/place-watch")));
+    const data = await fetchJson(apiUrl("/api/place-watch"), { signal: signal });
+    if (signal && signal.aborted) return;
+    renderPlaceWatch(data);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted)) return;
     el("watch-body").innerHTML = "";
     showError(t("load_watch_fail") + err.message);
   }
@@ -2909,9 +2919,13 @@ function renderFinderGames(data) {
 
 async function loadMyGames() {
   if (!userId && !initData) return;
+  const signal = beginRequest("myGames");
   try {
-    renderGames(await fetchJson(apiUrl("/api/my-games")));
+    const data = await fetchJson(apiUrl("/api/my-games"), { signal: signal });
+    if (signal && signal.aborted) return;
+    renderGames(data);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted)) return;
     showError(t("load_games_fail") + err.message);
   }
 }
@@ -3013,6 +3027,7 @@ function auditPhrase(action, meta) {
   const query = meta.q ? ": " + String(meta.q).slice(0, 60) : "";
   const account = meta.username ? " @" + meta.username : "";
   const ru = {
+    friend_add: "добавил друга",
     view_friends: "открыл вкладку «Друзья»",
     view_games: "открыл вкладку «Игры»",
     view_stats: "открыл вкладку «Активность»",
@@ -3035,6 +3050,7 @@ function auditPhrase(action, meta) {
     remove_friend: "удалил друга",
   };
   const en = {
+    friend_add: "added a friend",
     view_friends: "opened the Friends tab",
     view_games: "opened the Games tab",
     view_stats: "opened the Activity tab",
@@ -3250,13 +3266,19 @@ function renderAdmin(data) {
 }
 
 async function loadAdmin() {
+  const signal = beginRequest("admin");
   el("admin-body").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
   const extra = adminUserFilter ? { user: adminUserFilter } : undefined;
   try {
-    renderAdmin(
-      await fetchJson(apiUrl("/api/admin", extra), { force: true, ttl: 0 })
-    );
+    const data = await fetchJson(apiUrl("/api/admin", extra), {
+      signal: signal,
+      force: true,
+      ttl: 0,
+    });
+    if (signal && signal.aborted) return;
+    renderAdmin(data);
   } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted)) return;
     el("admin-body").innerHTML = "";
     showError(t("admin_fail") + err.message);
   }

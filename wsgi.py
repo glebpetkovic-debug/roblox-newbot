@@ -19,14 +19,10 @@ db, api = bot.init_runtime()
 token = (os.getenv("BOT_TOKEN", "") or "").strip() or None
 app = webserver.create_app(db, api, bot_token=token)
 
-_workers = threading.Event()
-
-
 def _run_workers():
-    """Start the checker and the polling loop once in this process."""
-    if _workers.is_set() or os.getenv("BOT_WORKERS", "1").strip() == "0":
+    """Start the checker and the polling loop. Polling keeps its own guard."""
+    if os.getenv("BOT_WORKERS", "1").strip() == "0":
         return
-    _workers.set()
     threading.Thread(
         target=bot.start_background_workers, name="bot-workers", daemon=True
     ).start()

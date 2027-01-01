@@ -88,6 +88,10 @@ _LAYOUT_EN_RU = str.maketrans(
     "qwertyuiop[]asdfghjkl;'zxcvbnm,./",
     "йцукенгшщзхъфывапролджэячсмитьбю.",
 )
+_LAYOUT_RU_EN = str.maketrans(
+    "йцукенгшщзхъфывапролджэячсмитьбю.",
+    "qwertyuiop[]asdfghjkl;'zxcvbnm,./",
+)
 
 # Local catalog: shown when every Roblox source is empty or fails, so the
 # search never returns an empty screen. ((words to look for), [(place, name)]).
@@ -207,7 +211,8 @@ def map_game_query(text):
     if not raw:
         return ""
     swapped = raw.translate(_LAYOUT_EN_RU)
-    for candidate in (raw, swapped):
+    swapped_back = raw.translate(_LAYOUT_RU_EN)
+    for candidate in (raw, swapped, swapped_back):
         tokens = re.findall(r"[\w\-]+", candidate)
         for words, query in GENRE_QUERIES:
             for word in words:
@@ -675,11 +680,19 @@ class RobloxAPI:
                 raise RobloxAPIError(f"Roblox replied with HTTP {resp.status_code}")
 
             try:
-                return resp.json()
+                data = resp.json()
             except ValueError:
                 raise RobloxAPIError(
                     f"Roblox sent a response that is not JSON (HTTP {resp.status_code})"
                 )
+            # Roblox sometimes sends null, a bare list or a JSON string.
+            # Every caller reads fields from a dict, so an empty answer is {}.
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except ValueError:
+                    return {}
+            return data if isinstance(data, dict) else {}
 
         raise RobloxAPIError(last_error)
 
@@ -813,6 +826,8 @@ class RobloxAPI:
 
         result = {}
         for item in data.get("userPresences") or []:
+            if not isinstance(item, dict):
+                continue
             try:
                 result[int(item.get("userId"))] = item
             except (TypeError, ValueError):
@@ -1270,6 +1285,7 @@ class RobloxAPI:
         counts = {}
         direct = []
         seen_places = set()
+        seen_universes = set()
         source_ok = False
         for candidate in queries:
             params = {
@@ -1333,13 +1349,18 @@ class RobloxAPI:
                         continue
                     game = row.get("game") if isinstance(row.get("game"), dict) else row
                     place_id = _as_int(game.get("placeId") or game.get("place_id"))
+                    item_universe = _as_int(game.get("universeId"))
                     if not place_id or place_id in seen_places:
                         continue
+                    if item_universe and item_universe in seen_universes:
+                        continue
                     seen_places.add(place_id)
+                    if item_universe:
+                        seen_universes.add(item_universe)
                     direct.append(
                         {
                             "place_id": place_id,
-                            "universe_id": _as_int(game.get("universeId")),
+                            "universe_id": item_universe,
                             "name": game.get("name") or f"place {place_id}",
                             "playing": _as_int(
                                 game.get("playerCount") or game.get("playing")
@@ -1379,6 +1400,7 @@ class RobloxAPI:
             if not place_id or place_id in seen_places:
                 continue
             seen_places.add(place_id)
+            seen_universes.add(universe_id)
             games.append(
                 {
                         "place_id": place_id,
@@ -1398,7 +1420,10 @@ class RobloxAPI:
         for item in direct:
             if len(games) >= limit:
                 break
+            item_universe = _as_int(item.get("universe_id"))
             if item["place_id"] in seen_places:
+                continue
+            if item_universe and item_universe in seen_universes:
                 continue
             games.append(item)
         games = _rank_games(games, query, raw)[:limit]
@@ -1620,7 +1645,9 @@ class RobloxAPI:
                 data = resp.json()
             except ValueError:
                 return None
-            return bool((data or {}).get("id"))
+            if not isinstance(data, dict):
+                return None
+            return bool(data.get("id"))
         if resp.status_code in (401, 403):
             return False
         return None
@@ -1992,12 +2019,17 @@ class RobloxAPI:
             return {}
         urls = {}
         for item in data.get("data") or []:
+            if not isinstance(item, dict):
+                continue
             try:
-                urls[int(item["targetId"])] = item.get("imageUrl"                )
+                target = int(item["targetId"])
+                image = item.get("imageUrl")
             except (KeyError, TypeError, ValueError):
                 continue
-            if urls.get(rid):
-                self._cache_put(("thumb", kind, size, rid), urls[rid], MEDIA_CACHE_SECONDS)
+            if not image:
+                continue
+            urls[target] = image
+            self._cache_put(("thumb", kind, size, target), image, MEDIA_CACHE_SECONDS)
         return urls
 
     def get_avatars(self, roblox_id):
@@ -2156,7 +2188,7 @@ class RobloxAPI:
 
     def snapshot_from_presence(self, presence, game_cache=None):
         """Turn one presence record into a snapshot for the database."""
-        if not presence or presence.get("userPresenceType") is None:
+        if not isinstance(presence, dict) or presence.get("userPresenceType") is None:
             return dict(STATUS_HIDDEN)
 
         presence_type = int(presence.get("userPresenceType", 0))

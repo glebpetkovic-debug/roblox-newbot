@@ -456,7 +456,8 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         elif request.path == "/health" or request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=3600"
+            # Revalidate static files, so a new build reaches the app at once.
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.errorhandler(404)
@@ -568,14 +569,10 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         given = request.headers.get("X-Backup-Token", "")
         return hmac.compare_digest(given, backup_token)
 
-    # Technical screen views are not useful in the admin feed and would
-    # write a Neon row on every tap.
-    NOISY_AUDIT = {"click", "render", "poll", "heartbeat", "page_view"}
-
     def audit(action, meta=None):
         """Write one action of this chat into audit_events. Never blocks."""
         action = str(action or "").strip()[:80]
-        if not action or action.startswith("view_") or action in NOISY_AUDIT:
+        if not action:
             return False
         try:
             user_id = resolve_user_id()
@@ -790,7 +787,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         rows = db.get_place_watchers(user_id)
         events = {}
         try:
-            for event in db.get_place_events(user_id, limit=100):
+            for event in db.get_place_events(user_id, limit=200):
                 events.setdefault(int(event["place_id"]), []).append(event)
         except Exception as exc:
             log.warning("Place events failed: %s", database.safe_reason(exc))
@@ -1600,7 +1597,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
         if raw_user.isdigit():
             feed_user = int(raw_user)
         try:
-            events = db.get_audit_events(limit=60, user_id=feed_user)
+            events = db.get_audit_events(limit=80, user_id=feed_user)
         except Exception as exc:
             log.warning("Admin audit feed failed: %s", database.safe_reason(exc))
             events = []
@@ -1748,7 +1745,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 saved = json.loads(packed)
                 page_cursor = saved[0] or None
                 offset = max(0, int(saved[1] or 0))
-            except (ValueError, TypeError, UnicodeDecodeError):
+            except Exception:
                 page_cursor, offset = None, 0
         try:
             place = api.get_place_details(place_id)
@@ -2034,6 +2031,7 @@ def create_app(db, api, bot_token=None, init_data_check=True, allow_insecure=Non
                 items.append(
                     {
                         "place_id": pid,
+                        "universe_id": item.get("universe_id"),
                         "name": item.get("name") or f"place {pid}",
                         "playing": item.get("playing"),
                     }

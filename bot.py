@@ -86,8 +86,8 @@ ROBLOX_COOKIE = config.load_roblox_cookie()
 
 # Radar: do not repeat the same "same server" notice too often.
 RADAR_COOLDOWN = int(os.getenv("RADAR_COOLDOWN_SECONDS", str(6 * 60 * 60)))
-# Cookie monitor: one check every 60 minutes.
-COOKIE_CHECK_SECONDS = int(os.getenv("COOKIE_CHECK_SECONDS", str(60 * 60)))
+# Cookie monitor: one check every 30 minutes.
+COOKIE_CHECK_SECONDS = int(os.getenv("COOKIE_CHECK_SECONDS", str(30 * 60)))
 
 # Port for the Mini App server: PORT (hosting), then WEBAPP_PORT, then 8000.
 WEBAPP_PORT = int(os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "8000")
@@ -95,12 +95,10 @@ WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
 DEFAULT_WEBAPP_URL = "https://roblox-friends-tracker.onrender.com"
 # The owner of the bot: only this Telegram id gets the Admin panel.
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6433692943") or 0)
-# Place update watcher: compare every stored game snapshot every 45 minutes.
-PLACE_CHECK_SECONDS = int(os.getenv("PLACE_CHECK_SECONDS", str(45 * 60)))
+# Place update watcher: compare every stored game snapshot every 20 minutes.
+PLACE_CHECK_SECONDS = int(os.getenv("PLACE_CHECK_SECONDS", str(20 * 60)))
 # Friend checks never run faster than this, even for an old chat setting.
-FRIENDS_MIN_INTERVAL = int(os.getenv("FRIENDS_MIN_INTERVAL_SECONDS", str(5 * 60)))
-# Clothes, gestures and animations change less often than a status.
-AVATAR_CHECK_SECONDS = int(os.getenv("AVATAR_CHECK_SECONDS", str(15 * 60)))
+FRIENDS_MIN_INTERVAL = int(os.getenv("FRIENDS_MIN_INTERVAL_SECONDS", str(30)))
 
 
 def public_webapp_url():
@@ -726,7 +724,6 @@ def check_user(user_id, notify=True):
             )
 
     results = []
-    now = time.time()
     for friend in friends:
         new = statuses.get(friend["roblox_id"])
         if new is None:
@@ -780,14 +777,7 @@ def check_user(user_id, notify=True):
             continue
         try:
             if settings.get("avatar_alerts", True):
-                # Gestures and clothes are checked rarely, not on every poll.
-                key = (int(user_id), int(friend["roblox_id"]))
-                last_avatar = _LAST_AVATAR_CHECK.get(key, 0)
-                if now - last_avatar >= AVATAR_CHECK_SECONDS:
-                    if len(_LAST_AVATAR_CHECK) > 5000:
-                        _LAST_AVATAR_CHECK.clear()
-                    _LAST_AVATAR_CHECK[key] = now
-                    check_avatar(user_id, friend, notify=notify)
+                check_avatar(user_id, friend, notify=notify)
         except Exception:
             log.exception("Не удалось проверить аватар %s", friend["roblox_id"])
         if text and bot:
@@ -1314,8 +1304,6 @@ def restore_backup(message):
 
 # {user_id: time} of the last 'Roblox gives no status' warning.
 _LAST_NO_DATA = {}
-# {(user_id, roblox_id): time} of the last look (clothes, gestures) check.
-_LAST_AVATAR_CHECK = {}
 # {(user_id, roblox_id): last status key we told the chat about}.
 # One transition goes out once, even if two checks overlap.
 _LAST_NOTICE = {}
@@ -1348,7 +1336,7 @@ def remember_notice(user_id, roblox_id, status):
     _LAST_NOTICE[(int(user_id), int(roblox_id))] = status
 
 
-def checker_loop(stop_event, tick=30):
+def checker_loop(stop_event, tick=20):
     """Фоновый поток: проверяет каждый чат, когда вышел его интервал."""
     last_run = {}
     failures = 0
@@ -2229,21 +2217,8 @@ def init_runtime():
     return db, api
 
 
-_WORKERS_LOCK = threading.Lock()
-_WORKERS_STARTED = False
-
-
 def start_background_workers():
-    """The checker and the small background loops. Start once per process."""
-    global _WORKERS_STARTED
-    with _WORKERS_LOCK:
-        if _WORKERS_STARTED:
-            log.error(
-                "Фоновые воркеры уже запущены в этом процессе (%s). Второй набор не стартую.",
-                process_label(),
-            )
-            return False
-        _WORKERS_STARTED = True
+    """The checker and the small background loops. Both start modes use it."""
     start_checker()
     start_worker(digest_loop, "digest")
     start_worker(cookie_loop, "roblox-cookie")
